@@ -1,0 +1,19 @@
+# Binaries & build artifacts
+*.exe
+*.syso
+*.app/
+*.zip
+*.dmg
+*.icns
+dist/
+cmd/wsl-docker-manager/*.syso
+
+# Local runtime state & backups
+config.json
+backup/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
