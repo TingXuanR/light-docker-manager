@@ -10,8 +10,11 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
 )
 
 // SetupStatus summarizes Docker daemon mirror configuration and installed macOS backends.
@@ -24,6 +27,7 @@ type SetupStatus struct {
 	DaemonConfigPath       string   `json:"daemonConfigPath"`
 	OrbStackInstalled      bool     `json:"orbStackInstalled"`
 	DockerDesktopInstalled bool     `json:"dockerDesktopInstalled"`
+	BrewInstalled          bool     `json:"brewInstalled"`
 }
 
 // RunContainerSpec describes parameters for launching a single container safely without a shell.
@@ -53,13 +57,34 @@ func resolveDaemonConfigPaths(activeCtx string) (primary string, allTargets []st
 	orbJSON := filepath.Join(home, ".orbstack", "config", "docker.json")
 
 	_, orbDirErr := os.Stat(filepath.Join(home, ".orbstack", "config"))
-	_, orbAppErr := os.Stat("/Applications/OrbStack.app")
-	isOrb := strings.Contains(strings.ToLower(activeCtx), "orbstack") || orbDirErr == nil || orbAppErr == nil
+	orbApp := host.FindAppBundle("OrbStack.app") != ""
+	isOrb := strings.Contains(strings.ToLower(activeCtx), "orbstack") || orbDirErr == nil || orbApp
 
 	if isOrb {
 		return orbJSON, []string{orbJSON, dockerJSON}
 	}
 	return dockerJSON, []string{dockerJSON}
+}
+
+func readBoundedDaemonFile(path string) (string, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("配置文件不能是符号链接或非常规文件: %s", path)
+	}
+	if fi.Size() > 256*1024 {
+		return "", fmt.Errorf("配置文件大小超出 256 KiB 上限: %s", path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 // ParseDaemonJSONMirrors parses registry-mirrors from a daemon.json string.
@@ -134,20 +159,21 @@ func GetSetupStatus(ctx context.Context, dockerCtx string) SetupStatus {
 	primary, _ := resolveDaemonConfigPaths(ov.SelectedContext)
 	var mirrors []string
 	if primary != "" {
-		if b, err := os.ReadFile(primary); err == nil {
-			mirrors = ParseDaemonJSONMirrors(string(b))
+		if raw, err := readBoundedDaemonFile(primary); err == nil && raw != "" {
+			mirrors = ParseDaemonJSONMirrors(raw)
 		}
 	}
 	if len(mirrors) == 0 {
 		home, _ := os.UserHomeDir()
 		if home != "" {
-			if b, err := os.ReadFile(filepath.Join(home, ".docker", "daemon.json")); err == nil {
-				mirrors = ParseDaemonJSONMirrors(string(b))
+			if raw, err := readBoundedDaemonFile(filepath.Join(home, ".docker", "daemon.json")); err == nil && raw != "" {
+				mirrors = ParseDaemonJSONMirrors(raw)
 			}
 		}
 	}
-	_, orbErr := os.Stat("/Applications/OrbStack.app")
-	_, ddErr := os.Stat("/Applications/Docker.app")
+	orbInstalled := host.FindAppBundle("OrbStack.app") != ""
+	ddInstalled := host.FindAppBundle("Docker.app") != ""
+	_, brewInstalled := host.ResolveBrewBin()
 
 	return SetupStatus{
 		DockerInstalled:        ov.DockerInstalled,
@@ -156,8 +182,9 @@ func GetSetupStatus(ctx context.Context, dockerCtx string) SetupStatus {
 		BackendName:            ov.BackendName,
 		Mirrors:                mirrors,
 		DaemonConfigPath:       primary,
-		OrbStackInstalled:      orbErr == nil,
-		DockerDesktopInstalled: ddErr == nil,
+		OrbStackInstalled:      orbInstalled,
+		DockerDesktopInstalled: ddInstalled,
+		BrewInstalled:          brewInstalled,
 	}
 }
 
@@ -174,9 +201,9 @@ func SaveRegistryMirrors(ctx context.Context, dockerCtx string, rawMirrors []str
 		return "", errors.New("无法定位用户配置目录")
 	}
 	for _, target := range targets {
-		existing := ""
-		if b, err := os.ReadFile(target); err == nil {
-			existing = string(b)
+		existing, err := readBoundedDaemonFile(target)
+		if err != nil {
+			return "", err
 		}
 		updated, err := MergeDaemonJSONMirrors(existing, mirrors)
 		if err != nil {
@@ -187,6 +214,40 @@ func SaveRegistryMirrors(ctx context.Context, dockerCtx string, rawMirrors []str
 		}
 	}
 	return fmt.Sprintf("已写入 %d 个镜像源至 %s（重启 Docker 后生效）", len(mirrors), primary), nil
+}
+
+// StreamInstallOrbStack installs lightweight OrbStack via Homebrew Cask on macOS and streams progress over SSE.
+func StreamInstallOrbStack(ctx context.Context, w http.ResponseWriter, flusher http.Flusher) {
+	if runtime.GOOS != "darwin" {
+		writeSSEFrame(w, flusher, "error", "仅在 macOS 上支持安装 OrbStack")
+		return
+	}
+	brewBin, ok := host.ResolveBrewBin()
+	if !ok {
+		writeSSEFrame(w, flusher, "error", "未检测到 Homebrew，请前往 https://orbstack.dev/download 下载安装包")
+		return
+	}
+
+	writeSSEFrame(w, flusher, "log", "正在通过 Homebrew 安装轻量级容器引擎 OrbStack (brew install --cask orbstack)…")
+	cmd := exec.CommandContext(ctx, brewBin, "install", "--cask", "orbstack")
+	cmd.WaitDelay = 3 * time.Second
+	env := os.Environ()
+	updated := make([]string, 0, len(env)+3)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PATH=") || strings.HasPrefix(kv, "NONINTERACTIVE=") || strings.HasPrefix(kv, "HOMEBREW_NO_AUTO_UPDATE=") {
+			continue
+		}
+		updated = append(updated, kv)
+	}
+	updated = append(updated,
+		"PATH="+host.EnrichedPATH(),
+		"NONINTERACTIVE=1",
+		"HOMEBREW_NO_AUTO_UPDATE=1",
+	)
+	cmd.Env = updated
+
+	StreamCommandSSE(ctx, w, flusher, cmd)
+	host.InvalidateCaches()
 }
 
 // StreamRunContainer validates RunContainerSpec and executes `docker run` streaming output over SSE.
@@ -201,6 +262,10 @@ func StreamRunContainer(ctx context.Context, w http.ResponseWriter, flusher http
 	}
 	if !security.IsValidRestartPolicy(spec.Restart) {
 		writeSSEFrame(w, flusher, "error", "重启策略无效")
+		return
+	}
+	if len(spec.Ports) > 64 || len(spec.Volumes) > 64 || len(spec.Env) > 128 || len(spec.Cmd) > 64 {
+		writeSSEFrame(w, flusher, "error", "端口、卷、环境变量或启动参数数量超出上限")
 		return
 	}
 
@@ -243,7 +308,7 @@ func StreamRunContainer(ctx context.Context, w http.ResponseWriter, flusher http
 		}
 		args = append(args, "-e", k+"="+val)
 	}
-	args = append(args, spec.Image)
+	args = append(args, "--", spec.Image)
 	for _, c := range spec.Cmd {
 		if strings.ContainsAny(c, "\x00\r\n") {
 			writeSSEFrame(w, flusher, "error", "启动参数包含非法控制字符")

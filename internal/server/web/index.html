@@ -61,6 +61,19 @@
       <div id="toastBanner" class="toast is-hidden" role="status"></div>
 
       <section id="tab-overview" class="tab-panel">
+        <div id="orbstackBanner" class="callout-card is-hidden">
+          <div class="callout-body">
+            <strong>未检测到 Docker · 推荐安装轻量级 OrbStack</strong>
+            <p class="muted">专为 Apple Silicon 原生打造，约 2 秒极速启动、空闲低内存与低功耗，可完全替代笨重的 Docker Desktop。</p>
+            <code class="cmd-pill">brew install --cask orbstack</code>
+          </div>
+          <div class="callout-actions">
+            <button id="installOrbstackBtn" class="btn btn-primary is-hidden" type="button">Homebrew 一键安装</button>
+            <button id="copyOrbstackCmdBtn" class="btn btn-secondary" type="button">复制安装命令</button>
+            <a id="orbstackDownloadLink" class="btn btn-secondary link-btn" href="https://orbstack.dev/download" target="_blank" rel="noopener noreferrer">前往官网下载</a>
+          </div>
+        </div>
+
         <div class="kpi-grid">
           <article class="kpi-card">
             <div class="kpi-label">Docker 引擎</div>
@@ -261,7 +274,7 @@
             <div class="info-row"><span>当前引擎后端</span><strong id="backendInfoLabel">-</strong></div>
             <div class="info-row"><span>守护配置路径</span><code id="daemonPathLabel">-</code></div>
           </div>
-          <p class="hint-text">提示：macOS 版直接管理本地 OrbStack、Docker Desktop 或 Colima，无需额外配置虚拟机。</p>
+          <p id="settingsOrbstackTip" class="hint-text">提示：macOS 版支持本地 OrbStack、Docker Desktop 或 Colima；推荐使用轻量快速的 OrbStack 替代笨重的 Docker Desktop。</p>
         </div>
 
         <div id="stab-mirrors" class="stab-panel is-hidden">

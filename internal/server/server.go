@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 //go:embed web/*
@@ -89,6 +90,7 @@ func (s *State) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/setup/status", s.handleSetupStatus)
 	mux.HandleFunc("POST /api/setup/mirrors", s.handleSaveMirrors)
+	mux.HandleFunc("POST /api/setup/install-orbstack/stream", s.handleInstallOrbStackStream)
 	mux.HandleFunc("POST /api/containers/run/stream", s.handleRunContainerStream)
 
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
@@ -198,6 +200,8 @@ func (s *State) handleSelectContext(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *State) handleStartDocker(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
 	msg, err := host.StartDockerBackend(r.Context(), s.activeContext())
 	if err != nil {
 		security.WriteError(w, http.StatusBadRequest, err.Error())
@@ -269,6 +273,16 @@ func (s *State) handleSaveMirrors(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+}
+
+func (s *State) handleInstallOrbStackStream(w http.ResponseWriter, r *http.Request) {
+	release, ok := s.acquireStreamSlot(w)
+	if !ok {
+		return
+	}
+	defer release()
+	flusher := prepareSSEHeaders(w)
+	docker.StreamInstallOrbStack(r.Context(), w, flusher)
 }
 
 func (s *State) handleRunContainerStream(w http.ResponseWriter, r *http.Request) {
@@ -524,6 +538,8 @@ func (s *State) handleRemoveVolume(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *State) handleDockerPrune(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
 	out, err := docker.PruneSafe(r.Context(), s.activeContext())
 	if err != nil {
 		security.WriteError(w, http.StatusBadRequest, err.Error())
@@ -630,6 +646,9 @@ func (s *State) handleRestoreVolumeStream(w http.ResponseWriter, r *http.Request
 }
 
 func prepareSSEHeaders(w http.ResponseWriter) http.Flusher {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")

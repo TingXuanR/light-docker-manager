@@ -205,12 +205,16 @@
       ctxSel.appendChild(opt);
     }
 
-    $("startDockerBtn").classList.toggle("is-hidden", Boolean(ov.dockerRunning));
+    $("orbstackBanner").classList.toggle("is-hidden", Boolean(ov.dockerInstalled));
+    $("installOrbstackBtn").classList.toggle("is-hidden", !ov.brewInstalled);
+
+    const canStart = !ov.dockerRunning && Boolean(ov.dockerInstalled || ov.backendInstalled);
+    $("startDockerBtn").classList.toggle("is-hidden", !canStart);
 
     $("kpiEngineValue").textContent = ov.dockerRunning ? (ov.backendName || "Docker") : (ov.dockerInstalled ? "未运行" : "未安装");
     $("kpiEngineSub").textContent = ov.dockerRunning
       ? ("v" + (ov.dockerVersion || "-") + (ov.dockerArch ? " · " + ov.dockerArch : ""))
-      : "点击右上角「启动 Docker」";
+      : ((ov.dockerInstalled || ov.backendInstalled) ? "点击右上角「启动 Docker」" : "推荐安装轻量级 OrbStack");
 
     $("kpiContainersValue").textContent = ov.runningCount + " / " + ov.containerCount;
     $("kpiContainersSub").textContent = ov.composeVersion ? ("Compose v" + ov.composeVersion) : "Compose 插件待探测";
@@ -650,6 +654,14 @@
       $("backendInfoLabel").textContent = (lastSetupStatus.backendName || "Docker CLI") + (lastSetupStatus.dockerRunning ? "（运行中）" : "（未运行）");
       $("daemonPathLabel").textContent = lastSetupStatus.daemonConfigPath || "~/.docker/daemon.json";
 
+      if (lastSetupStatus.orbStackInstalled) {
+        $("settingsOrbstackTip").textContent = "已安装 OrbStack（Apple Silicon 轻量原生后端），无需笨重的 Docker Desktop。";
+      } else if (lastSetupStatus.dockerDesktopInstalled) {
+        $("settingsOrbstackTip").textContent = "当前已安装 Docker Desktop；如需更低内存占用与秒级启动，可切换至轻量级 OrbStack (orbstack.dev)。";
+      } else {
+        $("settingsOrbstackTip").textContent = "未检测到容器后端；推荐安装轻量级 OrbStack（brew install --cask orbstack 或访问 orbstack.dev）替代笨重的 Docker Desktop。";
+      }
+
       $("mirrorsInput").value = (lastSetupStatus.mirrors || []).join("\n");
       $("composeRootsInput").value = (lastConfig.composeRoots || []).join("\n");
       $("backupDirInput").value = lastConfig.backupDir || "";
@@ -695,6 +707,20 @@
     });
 
     $("refreshAllBtn").addEventListener("click", () => refreshActiveTab(true));
+
+    $("installOrbstackBtn").addEventListener("click", () => {
+      streamPostSSE("/api/setup/install-orbstack/stream", {}, "安装 OrbStack (Homebrew)");
+    });
+
+    $("copyOrbstackCmdBtn").addEventListener("click", async () => {
+      const cmd = "brew install --cask orbstack";
+      try {
+        await navigator.clipboard.writeText(cmd);
+        showToast("已复制: " + cmd);
+      } catch (_) {
+        showToast("请手动执行: " + cmd);
+      }
+    });
 
     $("startDockerBtn").addEventListener("click", async () => {
       try {

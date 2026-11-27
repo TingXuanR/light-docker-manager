@@ -97,3 +97,26 @@ func TestSaveMirrorsRejectsHTTP(t *testing.T) {
 		t.Fatalf("expected HTTP mirror to be rejected, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestStreamConcurrencyLimit(t *testing.T) {
+	st, h, tok := newTestServer(t)
+
+	for i := 0; i < cap(st.streamSem); i++ {
+		st.streamSem <- struct{}{}
+	}
+	defer func() {
+		for len(st.streamSem) > 0 {
+			<-st.streamSem
+		}
+	}()
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19876/api/setup/install-orbstack/stream", nil)
+	req.Host = "127.0.0.1:19876"
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("X-Requested-With", security.ExpectedXHRHeader)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 when stream semaphore is full, got %d %s", rec.Code, rec.Body.String())
+	}
+}

@@ -43,27 +43,30 @@ type DiagItem struct {
 
 // Overview summarizes local macOS Docker state, contexts, resource usage, and diagnostics.
 type Overview struct {
-	Contexts         []ContextInfo `json:"contexts"`
-	SelectedContext  string        `json:"selectedContext"`
-	BackendName      string        `json:"backendName"`
-	DockerInstalled  bool          `json:"dockerInstalled"`
-	DockerRunning    bool          `json:"dockerRunning"`
-	DockerVersion    string        `json:"dockerVersion"`
-	ComposeVersion   string        `json:"composeVersion"`
-	DockerArch       string        `json:"dockerArch"`
-	DockerMemTotalGB float64       `json:"dockerMemTotalGb"`
-	ContainerMemMB   float64       `json:"containerMemMb"`
-	ManagerMB        float64       `json:"managerMb"`
-	RunningCount     int           `json:"runningCount"`
-	ContainerCount   int           `json:"containerCount"`
-	ImageCount       int           `json:"imageCount"`
-	VolumeCount      int           `json:"volumeCount"`
-	DiskFreeGB       float64       `json:"diskFreeGb"`
-	DiskTotalGB      float64       `json:"diskTotalGb"`
-	HostRAMGB        int           `json:"hostRamGb"`
-	HostChip         string        `json:"hostChip"`
-	Diagnostics      []DiagItem    `json:"diagnostics"`
-	Timestamp        string        `json:"timestamp"`
+	Contexts          []ContextInfo `json:"contexts"`
+	SelectedContext   string        `json:"selectedContext"`
+	BackendName       string        `json:"backendName"`
+	DockerInstalled   bool          `json:"dockerInstalled"`
+	DockerRunning     bool          `json:"dockerRunning"`
+	OrbStackInstalled bool          `json:"orbStackInstalled"`
+	BackendInstalled  bool          `json:"backendInstalled"`
+	BrewInstalled     bool          `json:"brewInstalled"`
+	DockerVersion     string        `json:"dockerVersion"`
+	ComposeVersion    string        `json:"composeVersion"`
+	DockerArch        string        `json:"dockerArch"`
+	DockerMemTotalGB  float64       `json:"dockerMemTotalGb"`
+	ContainerMemMB    float64       `json:"containerMemMb"`
+	ManagerMB         float64       `json:"managerMb"`
+	RunningCount      int           `json:"runningCount"`
+	ContainerCount    int           `json:"containerCount"`
+	ImageCount        int           `json:"imageCount"`
+	VolumeCount       int           `json:"volumeCount"`
+	DiskFreeGB        float64       `json:"diskFreeGb"`
+	DiskTotalGB       float64       `json:"diskTotalGb"`
+	HostRAMGB         int           `json:"hostRamGb"`
+	HostChip          string        `json:"hostChip"`
+	Diagnostics       []DiagItem    `json:"diagnostics"`
+	Timestamp         string        `json:"timestamp"`
 }
 
 var (
@@ -98,6 +101,33 @@ func InvalidateCaches() {
 	cacheMu.Unlock()
 }
 
+// FindAppBundle locates a macOS .app bundle in /Applications or ~/Applications.
+func FindAppBundle(appName string) string {
+	candidates := []string{filepath.Join("/Applications", appName)}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, filepath.Join(home, "Applications", appName))
+	}
+	for _, cand := range candidates {
+		if fi, err := os.Stat(cand); err == nil && fi.IsDir() {
+			return cand
+		}
+	}
+	return ""
+}
+
+// ResolveBrewBin locates Homebrew on Apple Silicon or Intel Macs (or current PATH).
+func ResolveBrewBin() (string, bool) {
+	for _, cand := range []string{"/opt/homebrew/bin/brew", "/usr/local/bin/brew"} {
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+			return cand, true
+		}
+	}
+	if found, err := exec.LookPath("brew"); err == nil && found != "" {
+		return found, true
+	}
+	return "", false
+}
+
 // EnrichedPATH constructs a PATH suitable for macOS GUI-launched apps where Homebrew and Docker Desktop
 // binaries are often omitted from launchd's default PATH.
 func EnrichedPATH() string {
@@ -106,13 +136,16 @@ func EnrichedPATH() string {
 		"/opt/homebrew/bin",
 		"/opt/homebrew/sbin",
 		"/usr/local/bin",
+		"/Applications/OrbStack.app/Contents/MacOS/xbin",
 		"/Applications/Docker.app/Contents/Resources/bin",
 	}
 	if home != "" {
 		candidates = append(candidates,
 			filepath.Join(home, ".orbstack", "bin"),
+			filepath.Join(home, "Applications", "OrbStack.app", "Contents", "MacOS", "xbin"),
 			filepath.Join(home, ".rd", "bin"),
 			filepath.Join(home, ".docker", "bin"),
+			filepath.Join(home, "Applications", "Docker.app", "Contents", "Resources", "bin"),
 		)
 	}
 	candidates = append(candidates, "/usr/bin", "/bin", "/usr/sbin", "/sbin")
@@ -139,13 +172,16 @@ func ResolveDockerBin() (bin string, envPath string, ok bool) {
 	staticCandidates := []string{
 		"/opt/homebrew/bin/docker",
 		"/usr/local/bin/docker",
+		"/Applications/OrbStack.app/Contents/MacOS/xbin/docker",
 		"/Applications/Docker.app/Contents/Resources/bin/docker",
 	}
 	if home != "" {
 		staticCandidates = append([]string{
 			filepath.Join(home, ".orbstack", "bin", "docker"),
+			filepath.Join(home, "Applications", "OrbStack.app", "Contents", "MacOS", "xbin", "docker"),
 			filepath.Join(home, ".rd", "bin", "docker"),
 			filepath.Join(home, ".docker", "bin", "docker"),
+			filepath.Join(home, "Applications", "Docker.app", "Contents", "Resources", "bin", "docker"),
 		}, staticCandidates...)
 	}
 	for _, cand := range staticCandidates {
@@ -169,6 +205,7 @@ func NewDockerCmd(ctx context.Context, dockerCtx string, args ...string) *exec.C
 	}
 	fullArgs = append(fullArgs, args...)
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
+	cmd.WaitDelay = 3 * time.Second
 	env := os.Environ()
 	updated := make([]string, 0, len(env)+1)
 	pathReplaced := false
@@ -370,13 +407,13 @@ func detectBackendName(activeCtx string) string {
 	case strings.Contains(lower, "desktop"):
 		return "Docker Desktop"
 	}
-	if _, err := os.Stat("/Applications/OrbStack.app"); err == nil {
+	if FindAppBundle("OrbStack.app") != "" {
 		return "OrbStack"
 	}
-	if _, err := os.Stat("/Applications/Docker.app"); err == nil {
+	if FindAppBundle("Docker.app") != "" {
 		return "Docker Desktop"
 	}
-	if _, err := os.Stat("/Applications/Rancher Desktop.app"); err == nil {
+	if FindAppBundle("Rancher Desktop.app") != "" {
 		return "Rancher Desktop"
 	}
 	return "Docker CLI"
@@ -419,17 +456,26 @@ func GetOverviewWithOptions(ctx context.Context, preferredCtx, diskPath string, 
 	inflightOverviews[cacheKey] = call
 	inflightMu.Unlock()
 
-	ov := computeOverview(ctx, preferredCtx, diskPath, force)
+	var ov Overview
+	defer func() {
+		call.val = ov
+		inflightMu.Lock()
+		delete(inflightOverviews, cacheKey)
+		inflightMu.Unlock()
+		close(call.done)
+	}()
 
-	cacheMu.Lock()
-	cachedOverview[cacheKey] = overviewCacheEntry{val: ov, at: time.Now()}
-	cacheMu.Unlock()
+	probeCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
 
-	call.val = ov
-	inflightMu.Lock()
-	delete(inflightOverviews, cacheKey)
-	inflightMu.Unlock()
-	close(call.done)
+	ov = computeOverview(probeCtx, preferredCtx, diskPath, force)
+
+	if probeCtx.Err() == nil {
+		cacheMu.Lock()
+		cachedOverview[cacheKey] = overviewCacheEntry{val: ov, at: time.Now()}
+		cacheMu.Unlock()
+	}
+
 	return ov
 }
 
@@ -467,18 +513,25 @@ func computeOverview(ctx context.Context, preferredCtx, diskPath string, force b
 	diskFree, diskTotal := DiskSpaceGB(diskPath)
 	hostRAM := HostTotalRAMGB()
 	hostChip := HostChipName()
+	orbInstalled := FindAppBundle("OrbStack.app") != ""
+	_, colimaErr := exec.LookPath("colima")
+	backendInstalled := orbInstalled || FindAppBundle("Docker.app") != "" || FindAppBundle("Rancher Desktop.app") != "" || colimaErr == nil
+	_, brewInstalled := ResolveBrewBin()
 
 	ov := Overview{
-		Contexts:        contexts,
-		SelectedContext: activeCtx,
-		BackendName:     detectBackendName(activeCtx),
-		DockerInstalled: installed,
-		ManagerMB:       managerMB,
-		DiskFreeGB:      diskFree,
-		DiskTotalGB:     diskTotal,
-		HostRAMGB:       hostRAM,
-		HostChip:        hostChip,
-		Timestamp:       time.Now().Format("15:04:05"),
+		Contexts:          contexts,
+		SelectedContext:   activeCtx,
+		BackendName:       detectBackendName(activeCtx),
+		DockerInstalled:   installed,
+		OrbStackInstalled: orbInstalled,
+		BackendInstalled:  backendInstalled,
+		BrewInstalled:     brewInstalled,
+		ManagerMB:         managerMB,
+		DiskFreeGB:        diskFree,
+		DiskTotalGB:       diskTotal,
+		HostRAMGB:         hostRAM,
+		HostChip:          hostChip,
+		Timestamp:         time.Now().Format("15:04:05"),
 	}
 
 	if installed {
@@ -584,12 +637,21 @@ func parseHumanMemToMB(s string) float64 {
 func buildDiagnostics(ov Overview) []DiagItem {
 	var items []DiagItem
 	if !ov.DockerInstalled {
-		items = append(items, DiagItem{
-			Level:  "error",
-			Title:  "未检测到 docker CLI",
-			Detail: "未在系统路径或 /opt/homebrew/bin、OrbStack、Docker Desktop 中找到 docker 命令",
-			Hint:   "安装 OrbStack（推荐 Apple Silicon）或 Docker Desktop 后刷新页面",
-		})
+		if ov.OrbStackInstalled {
+			items = append(items, DiagItem{
+				Level:  "warn",
+				Title:  "检测到 OrbStack 已安装，尚未完成初始化",
+				Detail: "首次启动 OrbStack 后将自动配置 docker 命令行工具",
+				Hint:   "点击右上角「启动 Docker」打开 OrbStack 完成初始化",
+			})
+		} else {
+			items = append(items, DiagItem{
+				Level:  "error",
+				Title:  "未检测到 Docker 环境 · 推荐安装 OrbStack",
+				Detail: "OrbStack 是专为 Apple Silicon 打造的轻量级容器引擎，秒级启动、低内存占用，可替代笨重的 Docker Desktop",
+				Hint:   "可执行 brew install --cask orbstack 一键安装，或前往 orbstack.dev 下载",
+			})
+		}
 		return items
 	}
 	if !ov.DockerRunning {
@@ -635,19 +697,22 @@ func StartDockerBackend(ctx context.Context, dockerCtx string) (string, error) {
 
 	startedName := ""
 	switch {
-	case pathExists("/Applications/OrbStack.app"):
+	case FindAppBundle("OrbStack.app") != "":
 		startedName = "OrbStack"
-		if err := exec.CommandContext(tctx, "/usr/bin/open", "-a", "/Applications/OrbStack.app").Run(); err != nil {
+		bundle := FindAppBundle("OrbStack.app")
+		if err := exec.CommandContext(tctx, "/usr/bin/open", "-a", bundle).Run(); err != nil {
 			return "", fmt.Errorf("启动 OrbStack 失败: %w", err)
 		}
-	case pathExists("/Applications/Docker.app"):
+	case FindAppBundle("Docker.app") != "":
 		startedName = "Docker Desktop"
-		if err := exec.CommandContext(tctx, "/usr/bin/open", "-a", "/Applications/Docker.app").Run(); err != nil {
+		bundle := FindAppBundle("Docker.app")
+		if err := exec.CommandContext(tctx, "/usr/bin/open", "-a", bundle).Run(); err != nil {
 			return "", fmt.Errorf("启动 Docker Desktop 失败: %w", err)
 		}
-	case pathExists("/Applications/Rancher Desktop.app"):
+	case FindAppBundle("Rancher Desktop.app") != "":
 		startedName = "Rancher Desktop"
-		if err := exec.CommandContext(tctx, "/usr/bin/open", "-a", "/Applications/Rancher Desktop.app").Run(); err != nil {
+		bundle := FindAppBundle("Rancher Desktop.app")
+		if err := exec.CommandContext(tctx, "/usr/bin/open", "-a", bundle).Run(); err != nil {
 			return "", fmt.Errorf("启动 Rancher Desktop 失败: %w", err)
 		}
 	default:
@@ -679,11 +744,6 @@ func StartDockerBackend(ctx context.Context, dockerCtx string) (string, error) {
 	}
 	InvalidateCaches()
 	return fmt.Sprintf("已触发启动 %s，引擎仍在初始化中，请稍后刷新", startedName), nil
-}
-
-func pathExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
 }
 
 // OpenInFinder opens a validated local directory in macOS Finder.

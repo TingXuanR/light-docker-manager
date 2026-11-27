@@ -259,7 +259,7 @@ func GetLogs(ctx context.Context, dockerCtx, containerRef string, tail int) (str
 	if tail <= 0 || tail > 2000 {
 		tail = 200
 	}
-	return host.RunDocker(ctx, dockerCtx, 8*time.Second, "logs", "--tail", strconv.Itoa(tail), containerRef)
+	return host.RunDocker(ctx, dockerCtx, 8*time.Second, "logs", "--tail", strconv.Itoa(tail), "--", containerRef)
 }
 
 // StreamLogs streams container logs over SSE until client disconnects or container exits.
@@ -271,7 +271,7 @@ func StreamLogs(ctx context.Context, w http.ResponseWriter, flusher http.Flusher
 	if tail <= 0 || tail > 1000 {
 		tail = 200
 	}
-	cmd := host.NewDockerCmd(ctx, dockerCtx, "logs", "-f", "--tail", strconv.Itoa(tail), containerRef)
+	cmd := host.NewDockerCmd(ctx, dockerCtx, "logs", "-f", "--tail", strconv.Itoa(tail), "--", containerRef)
 	StreamCommandSSE(ctx, w, flusher, cmd)
 }
 
@@ -414,14 +414,32 @@ func scanComposeFilesInRoots(roots []string) []string {
 	return found
 }
 
-// ListComposeProjects merges running `docker compose ls` stacks with local compose files under roots.
+// ListComposeProjects merges running `docker compose ls` stacks with local compose files under roots concurrently.
 func ListComposeProjects(ctx context.Context, dockerCtx string, roots []string) ([]ComposeProject, error) {
-	lsOut, _ := host.RunDocker(ctx, dockerCtx, 6*time.Second, "compose", "ls", "-a", "--format", "json")
-	scanned := scanComposeFilesInRoots(roots)
-	projects := buildComposeProjects(lsOut, scanned)
+	var (
+		lsOut      string
+		scanned    []string
+		containers []ContainerInfo
+		contErr    error
+		wg         sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		lsOut, _ = host.RunDocker(ctx, dockerCtx, 6*time.Second, "compose", "ls", "-a", "--format", "json")
+	}()
+	go func() {
+		defer wg.Done()
+		scanned = scanComposeFilesInRoots(roots)
+	}()
+	go func() {
+		defer wg.Done()
+		containers, contErr = ListContainers(ctx, dockerCtx)
+	}()
+	wg.Wait()
 
-	containers, err := ListContainers(ctx, dockerCtx)
-	if err == nil {
+	projects := buildComposeProjects(lsOut, scanned)
+	if contErr == nil {
 		for i := range projects {
 			svcSet := make(map[string]bool)
 			for _, c := range containers {
@@ -529,10 +547,23 @@ func CreateComposeProject(roots []string, rootDir, projectName, content string) 
 	if !security.IsValidProjectName(projectName) {
 		return "", errors.New("项目名仅允许小写字母、数字、连字符和下划线")
 	}
+	if len(content) > 512*1024 {
+		return "", errors.New("Compose 文件超过 512 KiB 上限")
+	}
 	cleanRoot := filepath.Clean(config.ExpandPath(rootDir))
+	if evalRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+		cleanRoot = evalRoot
+	}
 	allowed := false
 	for _, r := range roots {
-		if filepath.Clean(config.ExpandPath(r)) == cleanRoot {
+		cr := filepath.Clean(config.ExpandPath(r))
+		if cr == "" {
+			continue
+		}
+		if evalR, err := filepath.EvalSymlinks(cr); err == nil {
+			cr = evalR
+		}
+		if cr == cleanRoot {
 			allowed = true
 			break
 		}
@@ -541,14 +572,21 @@ func CreateComposeProject(roots []string, rootDir, projectName, content string) 
 		return "", errors.New("目标根目录未配置或不安全")
 	}
 	projDir := filepath.Join(cleanRoot, projectName)
-	if err := os.MkdirAll(projDir, 0755); err != nil {
+	if err := os.MkdirAll(projDir, 0700); err != nil {
 		return "", err
+	}
+	if fi, err := os.Lstat(projDir); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return "", errors.New("项目目录无效或禁止符号链接")
 	}
 	filePath := filepath.Join(projDir, "docker-compose.yml")
-	if err := config.WriteFileAtomic(filePath, []byte(content)); err != nil {
+	safePath, err := isPathWithinRoots(roots, filePath)
+	if err != nil {
 		return "", err
 	}
-	return filePath, nil
+	if err := config.WriteFileAtomic(safePath, []byte(content)); err != nil {
+		return "", err
+	}
+	return safePath, nil
 }
 
 // StreamComposeAction runs `docker compose` up/down/restart/pull inside a validated workDir or project.
