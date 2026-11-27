@@ -1,3 +1,3 @@
-module wsl-docker-manager
+module docker-manager
 
 go 1.24

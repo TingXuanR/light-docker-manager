@@ -3,949 +3,617 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"docker-manager/internal/backup"
+	"docker-manager/internal/config"
+	"docker-manager/internal/docker"
+	"docker-manager/internal/host"
+	"docker-manager/internal/security"
 	"embed"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
-
-	"wsl-docker-manager/internal/backup"
-	"wsl-docker-manager/internal/config"
-	"wsl-docker-manager/internal/docker"
-	"wsl-docker-manager/internal/security"
-	"wsl-docker-manager/internal/wsl"
 )
 
 //go:embed web/*
-var embeddedWeb embed.FS
+var webFS embed.FS
 
-const maxConcurrentLogStreams = 6
-
+// State holds shared server configuration, auth token, and HTTP router.
 type State struct {
-	mu               sync.RWMutex
-	cfg              config.AppConfig
-	cfgPath          string
-	version          string
-	authToken        string
-	tokenHintPath    string
-	taskBusy         atomic.Bool
-	activeLogStreams atomic.Int32
+	mu         sync.RWMutex
+	cfg        config.AppConfig
+	cfgPath    string
+	token      string
+	version    string
+	onShutdown context.CancelFunc
+	etagPrefix string
 }
 
-func (s *State) SetAuthToken(token string) {
-	s.mu.Lock()
-	s.authToken = token
-	s.mu.Unlock()
-}
-
-func (s *State) SetTokenHintPath(p string) {
-	s.mu.Lock()
-	s.tokenHintPath = p
-	s.mu.Unlock()
-}
-
-func (s *State) getAuthToken() (string, string) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.authToken, s.tokenHintPath
-}
-
-func (s *State) tryAcquireTask() (func(), bool) {
-	if !s.taskBusy.CompareAndSwap(false, true) {
-		return nil, false
-	}
-	return func() { s.taskBusy.Store(false) }, true
-}
-
-func NewState(cfg config.AppConfig, cfgPath, version string) *State {
+// NewState initializes server State with config, token, version, and shutdown callback.
+func NewState(cfg config.AppConfig, cfgPath, token, version string, onShutdown context.CancelFunc) *State {
+	sum := sha256.Sum256([]byte(version + ":docker-manager-mac"))
 	return &State{
-		cfg:     cfg,
-		cfgPath: cfgPath,
-		version: version,
+		cfg:        cfg,
+		cfgPath:    cfgPath,
+		token:      token,
+		version:    version,
+		onShutdown: onShutdown,
+		etagPrefix: `"` + hex.EncodeToString(sum[:8]) + `"`,
 	}
 }
 
-func (s *State) snapshot() (config.AppConfig, string) {
+func (s *State) currentConfig() config.AppConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	cp := s.cfg
-	cp.ComposeRoots = append([]string(nil), s.cfg.ComposeRoots...)
-	return cp, s.cfgPath
+	return s.cfg
 }
 
-func (s *State) invalidateDistroCache(distro string) {
-	wsl.InvalidateCaches(distro)
-	docker.InvalidateDockerCaches(distro)
+func (s *State) activeContext() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.DockerContext
 }
 
-func (s *State) setOverviewCache(ov wsl.Overview) {
-	wsl.SeedOverviewCaches(ov)
-}
-
-func (s *State) listDistrosCached(ctx context.Context) []wsl.DistroInfo {
-	return wsl.ListDistrosCached(ctx, false)
-}
-
-func (s *State) activeDistro(ctx context.Context) (string, config.AppConfig) {
-	cfg, _ := s.snapshot()
-	distros := s.listDistrosCached(ctx)
-	d := wsl.ResolveActiveDistro(distros, cfg.SelectedDistro)
-	return d, cfg
-}
-
-func (s *State) distroHome(ctx context.Context, distro string) string {
-	if distro == "" {
-		return "/root"
-	}
-	return wsl.GetDistroIdentity(ctx, distro).Home
-}
-
-func BuildHandler(st *State, listenAddr string, shutdownFn func()) http.Handler {
+// Handler constructs the authenticated, CSP-hardened HTTP handler.
+func (s *State) Handler() http.Handler {
 	mux := http.NewServeMux()
-	authToken, _ := st.getAuthToken()
 
-	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		security.WriteJSON(w, http.StatusOK, map[string]any{
-			"ok":           true,
-			"app":          "wsl-docker-manager",
-			"version":      st.version,
-			"authRequired": authToken != "",
-		})
+	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("POST /api/auth/session", s.handleAuthSession)
+	mux.HandleFunc("POST /api/manager/shutdown", s.handleShutdown)
+
+	mux.HandleFunc("GET /api/overview", s.handleOverview)
+	mux.HandleFunc("POST /api/context/select", s.handleSelectContext)
+	mux.HandleFunc("POST /api/docker/start", s.handleStartDocker)
+	mux.HandleFunc("POST /api/host/open-finder", s.handleOpenFinder)
+	mux.HandleFunc("POST /api/host/open-terminal", s.handleOpenTerminal)
+
+	mux.HandleFunc("GET /api/setup/status", s.handleSetupStatus)
+	mux.HandleFunc("POST /api/setup/mirrors", s.handleSaveMirrors)
+	mux.HandleFunc("POST /api/containers/run/stream", s.handleRunContainerStream)
+
+	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	mux.HandleFunc("POST /api/settings", s.handleSaveSettings)
+
+	mux.HandleFunc("GET /api/containers", s.handleListContainers)
+	mux.HandleFunc("POST /api/containers/action", s.handleContainerAction)
+	mux.HandleFunc("POST /api/containers/terminal", s.handleContainerTerminal)
+	mux.HandleFunc("GET /api/containers/logs", s.handleContainerLogs)
+	mux.HandleFunc("GET /api/containers/logs/stream", s.handleContainerLogsStream)
+
+	mux.HandleFunc("GET /api/compose", s.handleListCompose)
+	mux.HandleFunc("GET /api/compose/file", s.handleReadComposeFile)
+	mux.HandleFunc("POST /api/compose/file", s.handleSaveComposeFile)
+	mux.HandleFunc("POST /api/compose/create", s.handleCreateCompose)
+	mux.HandleFunc("POST /api/compose/action/stream", s.handleComposeActionStream)
+
+	mux.HandleFunc("GET /api/images", s.handleListImages)
+	mux.HandleFunc("POST /api/images/pull/stream", s.handlePullImageStream)
+	mux.HandleFunc("POST /api/images/remove", s.handleRemoveImage)
+
+	mux.HandleFunc("GET /api/volumes", s.handleListVolumes)
+	mux.HandleFunc("POST /api/volumes/remove", s.handleRemoveVolume)
+	mux.HandleFunc("POST /api/docker/prune", s.handleDockerPrune)
+
+	mux.HandleFunc("GET /api/backups", s.handleListBackups)
+	mux.HandleFunc("POST /api/backups/delete", s.handleDeleteBackup)
+	mux.HandleFunc("POST /api/backups/export/image/stream", s.handleExportImageStream)
+	mux.HandleFunc("POST /api/backups/export/volume/stream", s.handleExportVolumeStream)
+	mux.HandleFunc("POST /api/backups/restore/image/stream", s.handleRestoreImageStream)
+	mux.HandleFunc("POST /api/backups/restore/volume/stream", s.handleRestoreVolumeStream)
+
+	mux.Handle("/", s.staticHandler())
+
+	return security.MiddlewareWithToken(s.token, mux)
+}
+
+func (s *State) handleHealth(w http.ResponseWriter, r *http.Request) {
+	security.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"app":     "docker-manager",
+		"version": s.version,
 	})
+}
 
-	mux.HandleFunc("POST /api/auth/session", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Token string `json:"token"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		expected, hintPath := st.getAuthToken()
-		if expected != "" && !security.VerifyTokenConstantTime(strings.TrimSpace(body.Token), expected) {
-			security.WriteJSON(w, http.StatusUnauthorized, map[string]any{
-				"error":     "会话令牌无效",
-				"tokenFile": hintPath,
-			})
-			return
-		}
-		if expected != "" {
-			http.SetCookie(w, &http.Cookie{
-				Name:     security.AuthCookieName,
-				Value:    expected,
-				Path:     "/",
-				HttpOnly: true,
-				SameSite: http.SameSiteStrictMode,
-				MaxAge:   365 * 24 * 3600,
-			})
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+func (s *State) handleAuthSession(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     security.AuthCookieName,
+		Value:    s.token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
 	})
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
 
-	mux.HandleFunc("POST /api/manager/shutdown", func(w http.ResponseWriter, r *http.Request) {
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "管理器正在关闭"})
-		if shutdownFn != nil {
-			go shutdownFn()
-		}
-	})
-
-	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, r *http.Request) {
-		force := r.URL.Query().Get("force") == "1"
-		if force {
-			st.invalidateDistroCache("")
-		}
-		cfg, cfgPath := st.snapshot()
-		ov := wsl.GetOverviewWithOptions(r.Context(), cfg.SelectedDistro, force)
-		st.setOverviewCache(ov)
-		if ov.SelectedDistro != "" && ov.SelectedDistro != cfg.SelectedDistro {
-			st.mu.Lock()
-			if st.cfg.SelectedDistro == "" {
-				st.cfg.SelectedDistro = ov.SelectedDistro
-			}
-			st.mu.Unlock()
-		}
-		wslCfgPath, _ := config.WSLConfigPath()
-		security.WriteJSON(w, http.StatusOK, map[string]any{
-			"distros":         ov.Distros,
-			"selectedDistro":  ov.SelectedDistro,
-			"wslState":        ov.WSLState,
-			"wslVersion":      ov.WSLVersion,
-			"linuxUser":       ov.LinuxUser,
-			"linuxHome":       ov.LinuxHome,
-			"keepAliveActive": ov.KeepAliveActive,
-			"keepAlivePids":   ov.KeepAlivePIDs,
-			"vmmemMb":         ov.VmmemMB,
-			"managerMb":       ov.ManagerMB,
-			"basePath":        ov.BasePath,
-			"vhdxPath":        ov.VHDXPath,
-			"vhdxSizeGb":      ov.VHDXSizeGB,
-			"driveRoot":       ov.DriveRoot,
-			"driveFreeGb":     ov.DriveFreeGB,
-			"driveTotalGb":    ov.DriveTotalGB,
-			"dockerVersion":   ov.DockerVersion,
-			"dockerRunning":   ov.DockerRunning,
-			"runningCount":    ov.RunningCount,
-			"containerCount":  ov.ContainerCount,
-			"imageCount":      ov.ImageCount,
-			"volumeCount":     ov.VolumeCount,
-			"linuxMem":        ov.LinuxMem,
-			"gpu":             ov.GPU,
-			"wslConfig":       ov.WSLConfig,
-			"hostHw":          ov.HostHW,
-			"diagnostics":     ov.Diagnostics,
-			"timestamp":       ov.Timestamp,
-			"appConfig":       cfg,
-			"configPath":      cfgPath,
-			"wslConfigPath":   wslCfgPath,
-			"version":         st.version,
-		})
-	})
-
-	mux.HandleFunc("POST /api/distro/select", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Distro string `json:"distro"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		if !security.IsValidDistroName(body.Distro) {
-			security.WriteError(w, http.StatusBadRequest, "无效的发行版名称")
-			return
-		}
-		distros := wsl.ListDistrosCached(r.Context(), true)
-		found := false
-		for _, d := range distros {
-			if d.Name == body.Distro {
-				found = true
-				break
-			}
-		}
-		if !found {
-			security.WriteError(w, http.StatusNotFound, "未找到该 WSL 发行版")
-			return
-		}
-		st.mu.Lock()
-		st.cfg.SelectedDistro = body.Distro
-		err := config.SaveTo(st.cfgPath, st.cfg)
-		st.mu.Unlock()
-		if err != nil {
-			security.WriteError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		st.invalidateDistroCache("")
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "selectedDistro": body.Distro})
-	})
-
-	mux.HandleFunc("POST /api/wsl/start", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		distro, _ := st.activeDistro(r.Context())
-		if distro == "" {
-			security.WriteError(w, http.StatusBadRequest, "未检测到可用的 WSL 发行版")
-			return
-		}
-		out, err := wsl.StartDistro(r.Context(), distro)
-		if err != nil {
-			security.WriteError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		st.invalidateDistroCache(distro)
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
-	})
-
-	mux.HandleFunc("POST /api/wsl/stop", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		distro, _ := st.activeDistro(r.Context())
-		if distro == "" {
-			security.WriteError(w, http.StatusBadRequest, "未检测到可用的 WSL 发行版")
-			return
-		}
-		out, err := wsl.StopDistro(r.Context(), distro)
-		if err != nil {
-			security.WriteError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		st.invalidateDistroCache(distro)
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
-	})
-
-	mux.HandleFunc("POST /api/wsl/restart-docker", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		distro, _ := st.activeDistro(r.Context())
-		out, err := wsl.RestartDockerService(r.Context(), distro)
-		if err != nil {
-			security.WriteError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		st.invalidateDistroCache(distro)
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
-	})
-
-	mux.HandleFunc("POST /api/wsl/drop-cache", func(w http.ResponseWriter, r *http.Request) {
-		distro, _ := st.activeDistro(r.Context())
-		out, err := wsl.DropLinuxPageCache(r.Context(), distro)
-		if err != nil {
-			security.WriteError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
-	})
-
-	// Environment Setup, Aliyun Mirrors & Direct Container Run
-	mux.HandleFunc("GET /api/setup/status", func(w http.ResponseWriter, r *http.Request) {
-		force := r.URL.Query().Get("force") == "1"
-		if force {
-			st.invalidateDistroCache("")
-		}
-		cfg, _ := st.snapshot()
-		status, err := docker.GetSetupStatusWithOptions(r.Context(), cfg.SelectedDistro, force)
-		if err != nil {
-			security.WriteError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, status)
-	})
-
-	mux.HandleFunc("PUT /api/setup/mirrors", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		var body struct {
-			Mirrors []string `json:"mirrors"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		distro, _ := st.activeDistro(r.Context())
-		msg, err := docker.SaveRegistryMirrors(r.Context(), distro, body.Mirrors)
-		if err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
-	})
-
-	mux.HandleFunc("POST /api/setup/apt-mirror/stream", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务正在执行，请等待完成后再试")
-			return
-		}
-		defer release()
-		distro, _ := st.activeDistro(r.Context())
-		docker.StreamSwitchAPTMirrorAliyun(w, r, distro)
-	})
-
-	mux.HandleFunc("POST /api/setup/wsl/install/stream", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务正在执行，请等待完成后再试")
-			return
-		}
-		defer release()
-		var body struct {
-			Distro   string `json:"distro"`
-			Location string `json:"location"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		docker.StreamInstallWSL(w, r, body.Distro, body.Location)
-	})
-
-	mux.HandleFunc("POST /api/setup/wsl/upgrade/stream", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务正在执行，请等待完成后再试")
-			return
-		}
-		defer release()
-		distro, _ := st.activeDistro(r.Context())
-		docker.StreamUpgradeWSL2(w, r, distro)
-	})
-
-	mux.HandleFunc("POST /api/setup/wsl/enable-systemd", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		distro, _ := st.activeDistro(r.Context())
-		out, err := wsl.EnableSystemdAndRestart(r.Context(), distro)
-		if err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		st.invalidateDistroCache(distro)
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
-	})
-
-	mux.HandleFunc("POST /api/setup/docker/install/stream", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务正在执行，请等待完成后再试")
-			return
-		}
-		defer release()
-		var body struct {
-			MirrorSource string   `json:"mirrorSource"`
-			SwitchApt    bool     `json:"switchApt"`
-			Mirrors      []string `json:"mirrors"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		distro, _ := st.activeDistro(r.Context())
-		docker.StreamInstallDocker(w, r, distro, body.MirrorSource, body.SwitchApt, body.Mirrors)
-	})
-
-	mux.HandleFunc("POST /api/setup/docker/fix-permission", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		distro, _ := st.activeDistro(r.Context())
-		out, err := wsl.FixDockerGroupPermission(r.Context(), distro)
-		if err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		st.invalidateDistroCache(distro)
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
-	})
-
-	mux.HandleFunc("POST /api/wsl/terminal", func(w http.ResponseWriter, r *http.Request) {
-		distro, _ := st.activeDistro(r.Context())
-		if err := wsl.OpenTerminal(distro); err != nil {
-			security.WriteError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
-	})
-
-	mux.HandleFunc("POST /api/wsl/explorer", func(w http.ResponseWriter, r *http.Request) {
-		target := r.URL.Query().Get("target")
-		distro, cfg := st.activeDistro(r.Context())
-		if target == "docker" || target == "linux" {
-			home := st.distroHome(r.Context(), distro)
-			root := "~/docker"
-			if len(cfg.ComposeRoots) > 0 {
-				root = cfg.ComposeRoots[0]
-			}
-			linuxPath := docker.ExpandComposeRoot(root, home)
-			if err := wsl.OpenExplorer(distro, "linux", linuxPath, cfg.BackupDir); err != nil {
-				security.WriteError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
-		}
-		if err := wsl.OpenExplorer(distro, target, "", cfg.BackupDir); err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
-	})
-
-	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
-		cfg, cfgPath := st.snapshot()
-		hw := config.DetectHostHardware()
-		wslCfg, _ := wsl.ReadWSLConfig(hw)
-		wslCfgPath, _ := config.WSLConfigPath()
-		security.WriteJSON(w, http.StatusOK, map[string]any{
-			"appConfig":     cfg,
-			"configPath":    cfgPath,
-			"wslConfig":     wslCfg,
-			"wslConfigPath": wslCfgPath,
-			"hostHw":        hw,
-		})
-	})
-
-	mux.HandleFunc("PUT /api/settings", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			BackupDir    *string         `json:"backupDir"`
-			ComposeRoots []string        `json:"composeRoots"`
-			WSLConfig    *wsl.WSLConfigT `json:"wslConfig"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		if body.WSLConfig != nil {
-			hw := config.DetectHostHardware()
-			if err := wsl.WriteWSLConfig(*body.WSLConfig, hw); err != nil {
-				security.WriteError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-		}
-		if body.BackupDir != nil || body.ComposeRoots != nil {
-			st.mu.Lock()
-			next := st.cfg
-			if body.BackupDir != nil {
-				next.BackupDir = strings.TrimSpace(*body.BackupDir)
-			}
-			if body.ComposeRoots != nil {
-				next.ComposeRoots = body.ComposeRoots
-			}
-			err := config.SaveTo(st.cfgPath, next)
-			if err == nil {
-				st.cfg = config.LoadFrom(st.cfgPath)
-			}
-			st.mu.Unlock()
-			if err != nil {
-				security.WriteError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			docker.InvalidateDockerCaches("")
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "设置已保存"})
-	})
-
-	// Containers
-	mux.HandleFunc("GET /api/containers", func(w http.ResponseWriter, r *http.Request) {
-		distro, _ := st.activeDistro(r.Context())
-		list, err := docker.ListContainers(r.Context(), distro)
-		if err != nil {
-			security.WriteError(w, http.StatusServiceUnavailable, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, list)
-	})
-
-	mux.HandleFunc("POST /api/containers/run/stream", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务正在执行，请等待完成后再试")
-			return
-		}
-		defer release()
-		var body docker.RunContainerSpec
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		distro, _ := st.activeDistro(r.Context())
-		home := st.distroHome(r.Context(), distro)
-		docker.StreamRunContainer(w, r, distro, home, body)
-	})
-
-	mux.HandleFunc("POST /api/containers/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
-		distro, _ := st.activeDistro(r.Context())
-		id := r.PathValue("id")
-		action := r.PathValue("action")
-		if action == "shell" {
-			if err := docker.OpenContainerTerminal(distro, id); err != nil {
-				security.WriteError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
-		}
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		force := r.URL.Query().Get("force") == "true"
-		out, err := docker.ContainerAction(r.Context(), distro, id, action, force)
-		if err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
-	})
-
-	mux.HandleFunc("DELETE /api/containers/{id}", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		distro, _ := st.activeDistro(r.Context())
-		force := r.URL.Query().Get("force") == "true"
-		out, err := docker.ContainerAction(r.Context(), distro, r.PathValue("id"), "remove", force)
-		if err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
-	})
-
-	mux.HandleFunc("GET /api/containers/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
-		distro, _ := st.activeDistro(r.Context())
-		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
-		out, err := docker.GetLogs(r.Context(), distro, r.PathValue("id"), tail)
-		if err != nil && out == "" {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"logs": out})
-	})
-
-	mux.HandleFunc("GET /api/containers/{id}/logs/stream", func(w http.ResponseWriter, r *http.Request) {
-		if st.activeLogStreams.Add(1) > maxConcurrentLogStreams {
-			st.activeLogStreams.Add(-1)
-			security.WriteError(w, http.StatusTooManyRequests, "同时打开的实时日志窗口过多，请先关闭部分日志抽屉")
-			return
-		}
-		defer st.activeLogStreams.Add(-1)
-		distro, _ := st.activeDistro(r.Context())
-		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
-		docker.StreamLogs(w, r, distro, r.PathValue("id"), tail)
-	})
-
-	// Compose
-	mux.HandleFunc("GET /api/compose", func(w http.ResponseWriter, r *http.Request) {
-		distro, cfg := st.activeDistro(r.Context())
-		home := st.distroHome(r.Context(), distro)
-		list, err := docker.ListComposeProjects(r.Context(), distro, home, cfg.ComposeRoots)
-		if err != nil {
-			security.WriteError(w, http.StatusServiceUnavailable, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, list)
-	})
-
-	mux.HandleFunc("POST /api/compose", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		var body struct {
-			RootIndex int    `json:"rootIndex"`
-			Name      string `json:"name"`
-			Content   string `json:"content"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		distro, cfg := st.activeDistro(r.Context())
-		home := st.distroHome(r.Context(), distro)
-		if err := docker.CreateComposeProject(r.Context(), distro, home, cfg.ComposeRoots, body.RootIndex, body.Name, body.Content); err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
-	})
-
-	mux.HandleFunc("GET /api/compose/{id}/file", func(w http.ResponseWriter, r *http.Request) {
-		distro, cfg := st.activeDistro(r.Context())
-		home := st.distroHome(r.Context(), distro)
-		proj, content, err := docker.ReadComposeFile(r.Context(), distro, home, cfg.ComposeRoots, r.PathValue("id"))
-		if err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{
-			"path":     proj.FullPath,
-			"name":     proj.Name,
-			"content":  content,
-			"external": proj.External,
-		})
-	})
-
-	mux.HandleFunc("PUT /api/compose/{id}/file", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Content      string `json:"content"`
-			ValidateOnly bool   `json:"validateOnly"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		if !body.ValidateOnly {
-			release, ok := st.tryAcquireTask()
-			if !ok {
-				security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-				return
-			}
-			defer release()
-		}
-		distro, cfg := st.activeDistro(r.Context())
-		home := st.distroHome(r.Context(), distro)
-		msg, err := docker.SaveComposeFile(r.Context(), distro, home, cfg.ComposeRoots, r.PathValue("id"), body.Content, body.ValidateOnly)
-		if err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
-	})
-
-	mux.HandleFunc("POST /api/compose/{id}/stream/{action}", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务正在执行，请等待完成后再试")
-			return
-		}
-		defer release()
-		distro, cfg := st.activeDistro(r.Context())
-		home := st.distroHome(r.Context(), distro)
-		docker.StreamComposeAction(w, r, distro, home, cfg.ComposeRoots, r.PathValue("id"), r.PathValue("action"))
-	})
-
-	// Images & Volumes
-	mux.HandleFunc("GET /api/images", func(w http.ResponseWriter, r *http.Request) {
-		distro, _ := st.activeDistro(r.Context())
-		list, err := docker.ListImages(r.Context(), distro)
-		if err != nil {
-			security.WriteError(w, http.StatusServiceUnavailable, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, list)
-	})
-
-	mux.HandleFunc("POST /api/images/pull/stream", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务正在执行，请等待完成后再试")
-			return
-		}
-		defer release()
-		var body struct {
-			Ref string `json:"ref"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		distro, _ := st.activeDistro(r.Context())
-		docker.StreamPullImage(w, r, distro, body.Ref)
-	})
-
-	mux.HandleFunc("DELETE /api/images", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		distro, _ := st.activeDistro(r.Context())
-		force := r.URL.Query().Get("force") == "true"
-		out, err := docker.RemoveImage(r.Context(), distro, r.URL.Query().Get("ref"), force)
-		if err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
-	})
-
-	mux.HandleFunc("GET /api/volumes", func(w http.ResponseWriter, r *http.Request) {
-		distro, _ := st.activeDistro(r.Context())
-		list, err := docker.ListVolumes(r.Context(), distro)
-		if err != nil {
-			security.WriteError(w, http.StatusServiceUnavailable, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, list)
-	})
-
-	mux.HandleFunc("DELETE /api/volumes/{name}", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		distro, _ := st.activeDistro(r.Context())
-		out, err := docker.RemoveVolume(r.Context(), distro, r.PathValue("name"))
-		if err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
-	})
-
-	mux.HandleFunc("POST /api/docker/prune", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		var body struct {
-			DanglingImages bool `json:"danglingImages"`
-			BuildCache     bool `json:"buildCache"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		distro, _ := st.activeDistro(r.Context())
-		out, err := docker.PruneSafe(r.Context(), distro, body.DanglingImages, body.BuildCache)
-		if err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
-	})
-
-	// Backups
-	mux.HandleFunc("GET /api/backups", func(w http.ResponseWriter, r *http.Request) {
-		cfg, _ := st.snapshot()
-		security.WriteJSON(w, http.StatusOK, backup.List(cfg.BackupDir))
-	})
-
-	mux.HandleFunc("POST /api/backups/export-image/stream", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务正在执行，请等待完成后再试")
-			return
-		}
-		defer release()
-		var body struct {
-			Ref string `json:"ref"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		distro, cfg := st.activeDistro(r.Context())
-		backup.StreamExportImage(w, r, distro, cfg.BackupDir, body.Ref)
-	})
-
-	mux.HandleFunc("POST /api/backups/export-volume/stream", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务正在执行，请等待完成后再试")
-			return
-		}
-		defer release()
-		var body struct {
-			Name string `json:"name"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		distro, cfg := st.activeDistro(r.Context())
-		backup.StreamExportVolume(w, r, distro, cfg.BackupDir, body.Name)
-	})
-
-	mux.HandleFunc("POST /api/backups/restore-image/stream", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务正在执行，请等待完成后再试")
-			return
-		}
-		defer release()
-		var body struct {
-			File string `json:"file"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		distro, cfg := st.activeDistro(r.Context())
-		backup.StreamRestoreImage(w, r, distro, cfg.BackupDir, body.File)
-	})
-
-	mux.HandleFunc("POST /api/backups/restore-volume/stream", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务正在执行，请等待完成后再试")
-			return
-		}
-		defer release()
-		var body struct {
-			File   string `json:"file"`
-			Target string `json:"target"`
-		}
-		if err := security.DecodeJSON(r, &body); err != nil {
-			security.WriteError(w, http.StatusBadRequest, "invalid json")
-			return
-		}
-		distro, cfg := st.activeDistro(r.Context())
-		backup.StreamRestoreVolume(w, r, distro, cfg.BackupDir, body.File, body.Target)
-	})
-
-	mux.HandleFunc("DELETE /api/backups/{kind}/{file}", func(w http.ResponseWriter, r *http.Request) {
-		release, ok := st.tryAcquireTask()
-		if !ok {
-			security.WriteError(w, http.StatusConflict, "已有后台任务或变更操作正在执行，请稍候再试")
-			return
-		}
-		defer release()
-		cfg, _ := st.snapshot()
-		if err := backup.Delete(cfg.BackupDir, r.PathValue("kind"), r.PathValue("file")); err != nil {
-			security.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
-	})
-
-	// Embedded Web UI with per-file content-hash ETag negotiation cache
-	webSub, _ := fs.Sub(embeddedWeb, "web")
-	fileSrv := http.FileServer(http.FS(webSub))
-	etagPrefix := strings.TrimSpace(st.version)
-	if etagPrefix == "" {
-		etagPrefix = "dev"
+func (s *State) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "服务正在退出"})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
 	}
-	etagByPath := map[string]string{}
-	_ = fs.WalkDir(webSub, ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if data, rErr := fs.ReadFile(webSub, p); rErr == nil {
-			sum := sha256.Sum256(data)
-			tag := `"` + etagPrefix + `-` + hex.EncodeToString(sum[:6]) + `"`
-			etagByPath["/"+p] = tag
-			if p == "index.html" {
-				etagByPath["/"] = tag
-			}
-		}
-		return nil
-	})
-	fallbackETag := `"` + etagPrefix + `"`
+	if s.onShutdown != nil {
+		go s.onShutdown()
+	}
+}
 
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			security.WriteError(w, http.StatusNotFound, "not found")
+func (s *State) handleOverview(w http.ResponseWriter, r *http.Request) {
+	cfg := s.currentConfig()
+	force := r.URL.Query().Get("refresh") == "1"
+	ov := host.GetOverviewWithOptions(r.Context(), cfg.DockerContext, cfg.BackupDir, force)
+	security.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"overview": ov,
+		"config":   cfg,
+	})
+}
+
+func (s *State) handleSelectContext(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Context string `json:"context"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctxName := strings.TrimSpace(req.Context)
+	if ctxName != "" && !security.IsValidContextName(ctxName) {
+		security.WriteError(w, http.StatusBadRequest, "Docker Context 名称无效")
+		return
+	}
+
+	s.mu.Lock()
+	next := s.cfg
+	next.DockerContext = ctxName
+	if s.cfgPath != "" {
+		if err := config.SaveTo(s.cfgPath, next); err != nil {
+			s.mu.Unlock()
+			security.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		etag, ok := etagByPath[r.URL.Path]
-		if !ok {
-			etag = fallbackETag
+	}
+	s.cfg = next
+	s.mu.Unlock()
+
+	host.InvalidateCaches()
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "context": ctxName})
+}
+
+func (s *State) handleStartDocker(w http.ResponseWriter, r *http.Request) {
+	msg, err := host.StartDockerBackend(r.Context())
+	if err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+}
+
+func (s *State) handleOpenFinder(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if r.ContentLength > 0 {
+		if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+			security.WriteError(w, http.StatusBadRequest, err.Error())
+			return
 		}
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("ETag", etag)
-		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("If-None-Match") == etag {
+	}
+	target := strings.TrimSpace(req.Path)
+	if target == "" {
+		target = s.currentConfig().BackupDir
+	}
+	target = config.ExpandPath(target)
+	if err := host.OpenInFinder(target); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *State) handleOpenTerminal(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if r.ContentLength > 0 {
+		if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+			security.WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	target := config.ExpandPath(req.Path)
+	if err := host.OpenHostTerminal(target); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *State) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
+	st := docker.GetSetupStatus(r.Context(), s.activeContext())
+	security.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"status":  st,
+		"presets": docker.DefaultAliyunMirrorPresets,
+	})
+}
+
+func (s *State) handleSaveMirrors(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Mirrors []string `json:"mirrors"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 32*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	msg, err := docker.SaveRegistryMirrors(r.Context(), s.activeContext(), req.Mirrors)
+	if err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+}
+
+func (s *State) handleRunContainerStream(w http.ResponseWriter, r *http.Request) {
+	var spec docker.RunContainerSpec
+	if err := security.DecodeJSON(w, r, &spec, 64*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	flusher := prepareSSEHeaders(w)
+	docker.StreamRunContainer(r.Context(), w, flusher, s.activeContext(), spec)
+}
+
+func (s *State) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	security.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"config":   s.currentConfig(),
+		"hardware": config.DetectHostHardware(),
+	})
+}
+
+func (s *State) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
+	var next config.AppConfig
+	if err := security.DecodeJSON(w, r, &next, 64*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	validated, err := config.ValidateAppConfig(next)
+	if err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.mu.Lock()
+	if s.cfgPath != "" {
+		if err := config.SaveTo(s.cfgPath, validated); err != nil {
+			s.mu.Unlock()
+			security.WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	s.cfg = validated
+	s.mu.Unlock()
+
+	host.InvalidateCaches()
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "config": validated})
+}
+
+func (s *State) handleListContainers(w http.ResponseWriter, r *http.Request) {
+	list, err := docker.ListContainers(r.Context(), s.activeContext())
+	if err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "containers": list})
+}
+
+func (s *State) handleContainerAction(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID     string `json:"id"`
+		Action string `json:"action"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := docker.ContainerAction(r.Context(), s.activeContext(), req.ID, req.Action); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *State) handleContainerTerminal(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := docker.OpenContainerTerminal(r.Context(), s.activeContext(), req.ID); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *State) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	logs, err := docker.GetLogs(r.Context(), s.activeContext(), id, tail)
+	if err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "logs": logs})
+}
+
+func (s *State) handleContainerLogsStream(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
+	flusher := prepareSSEHeaders(w)
+	docker.StreamLogs(r.Context(), w, flusher, s.activeContext(), id, tail)
+}
+
+func (s *State) handleListCompose(w http.ResponseWriter, r *http.Request) {
+	cfg := s.currentConfig()
+	projects, err := docker.ListComposeProjects(r.Context(), cfg.DockerContext, cfg.ComposeRoots)
+	if err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "projects": projects})
+}
+
+func (s *State) handleReadComposeFile(w http.ResponseWriter, r *http.Request) {
+	filePath := strings.TrimSpace(r.URL.Query().Get("path"))
+	content, err := docker.ReadComposeFile(s.currentConfig().ComposeRoots, filePath)
+	if err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "content": content})
+}
+
+func (s *State) handleSaveComposeFile(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 600*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := docker.SaveComposeFile(s.currentConfig().ComposeRoots, req.Path, req.Content); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *State) handleCreateCompose(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RootDir string `json:"rootDir"`
+		Name    string `json:"name"`
+		Content string `json:"content"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 600*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	filePath, err := docker.CreateComposeProject(s.currentConfig().ComposeRoots, req.RootDir, req.Name, req.Content)
+	if err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "path": filePath})
+}
+
+func (s *State) handleComposeActionStream(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		WorkDir string `json:"workDir"`
+		Project string `json:"project"`
+		Action  string `json:"action"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 32*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cfg := s.currentConfig()
+	flusher := prepareSSEHeaders(w)
+	docker.StreamComposeAction(r.Context(), w, flusher, cfg.DockerContext, req.WorkDir, req.Project, req.Action, cfg.ComposeRoots)
+}
+
+func (s *State) handleListImages(w http.ResponseWriter, r *http.Request) {
+	images, err := docker.ListImages(r.Context(), s.activeContext())
+	if err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "images": images})
+}
+
+func (s *State) handlePullImageStream(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Image string `json:"image"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	flusher := prepareSSEHeaders(w)
+	docker.StreamPullImage(r.Context(), w, flusher, s.activeContext(), req.Image)
+}
+
+func (s *State) handleRemoveImage(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID    string `json:"id"`
+		Force bool   `json:"force"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := docker.RemoveImage(r.Context(), s.activeContext(), req.ID, req.Force); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *State) handleListVolumes(w http.ResponseWriter, r *http.Request) {
+	volumes, err := docker.ListVolumes(r.Context(), s.activeContext())
+	if err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "volumes": volumes})
+}
+
+func (s *State) handleRemoveVolume(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := docker.RemoveVolume(r.Context(), s.activeContext(), req.Name); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *State) handleDockerPrune(w http.ResponseWriter, r *http.Request) {
+	out, err := docker.PruneSafe(r.Context(), s.activeContext())
+	if err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
+func (s *State) handleListBackups(w http.ResponseWriter, r *http.Request) {
+	sum, err := backup.List(s.currentConfig().BackupDir)
+	if err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "summary": sum})
+}
+
+func (s *State) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := backup.Delete(s.currentConfig().BackupDir, req.Name); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *State) handleExportImageStream(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Image string `json:"image"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cfg := s.currentConfig()
+	flusher := prepareSSEHeaders(w)
+	backup.StreamExportImage(r.Context(), w, flusher, cfg.DockerContext, req.Image, cfg.BackupDir)
+}
+
+func (s *State) handleExportVolumeStream(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Volume string `json:"volume"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cfg := s.currentConfig()
+	flusher := prepareSSEHeaders(w)
+	backup.StreamExportVolume(r.Context(), w, flusher, cfg.DockerContext, req.Volume, cfg.BackupDir)
+}
+
+func (s *State) handleRestoreImageStream(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Archive string `json:"archive"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cfg := s.currentConfig()
+	flusher := prepareSSEHeaders(w)
+	backup.StreamRestoreImage(r.Context(), w, flusher, cfg.DockerContext, cfg.BackupDir, req.Archive)
+}
+
+func (s *State) handleRestoreVolumeStream(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Archive string `json:"archive"`
+		Volume  string `json:"volume"`
+	}
+	if err := security.DecodeJSON(w, r, &req, 8*1024); err != nil {
+		security.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cfg := s.currentConfig()
+	flusher := prepareSSEHeaders(w)
+	backup.StreamRestoreVolume(r.Context(), w, flusher, cfg.DockerContext, cfg.BackupDir, req.Archive, req.Volume)
+}
+
+func prepareSSEHeaders(w http.ResponseWriter) http.Flusher {
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	flusher, _ := w.(http.Flusher)
+	return flusher
+}
+
+func (s *State) staticHandler() http.Handler {
+	sub, err := fs.Sub(webFS, "web")
+	if err != nil {
+		panic(fmt.Sprintf("embedded web assets missing: %v", err))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if p == "" || p == "." {
+			p = "index.html"
+		}
+		data, err := fs.ReadFile(sub, p)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		switch path.Ext(p) {
+		case ".html":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+		case ".css":
+			w.Header().Set("Content-Type", "text/css; charset=utf-8")
+			w.Header().Set("ETag", s.etagPrefix+"-css")
+			w.Header().Set("Cache-Control", "no-cache")
+		case ".js":
+			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+			w.Header().Set("ETag", s.etagPrefix+"-js")
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if match := r.Header.Get("If-None-Match"); match != "" && match == w.Header().Get("ETag") {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		fileSrv.ServeHTTP(w, r)
+		_, _ = w.Write(data)
 	})
-
-	return security.MiddlewareWithToken(listenAddr, authToken, mux)
 }

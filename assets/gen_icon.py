@@ -1,107 +1,101 @@
-"""Generate a clean multi-resolution PNG-in-ICO icon (16, 32, 48, 256) using Python stdlib only."""
+#!/usr/bin/env python3
+"""Pure-Python macOS .icns generator (PNG-wrapped Apple Icon Image, zero third-party deps)."""
+
+from __future__ import annotations
+
 import math
 import os
 import struct
 import zlib
 
 
-def make_png(size: int) -> bytes:
-    w = h = size
-    rows = []
-    cx = (w - 1) / 2.0
-    cy = (h - 1) / 2.0
-    pad = w * 0.08
-    radius = w * 0.22
-    half = w / 2.0 - pad
+def encode_png_rgba(width: int, height: int, rgba: bytearray) -> bytes:
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
 
-    def rounded_rect_alpha(x: float, y: float) -> float:
-        dx = max(abs(x - cx) - (half - radius), 0.0)
-        dy = max(abs(y - cy) - (half - radius), 0.0)
-        dist = math.hypot(dx, dy) - radius
-        if dist <= -0.7:
-            return 1.0
-        if dist >= 0.7:
-            return 0.0
-        return 0.5 - dist / 1.4
+    raw = bytearray()
+    stride = width * 4
+    for y in range(height):
+        raw.append(0)
+        start = y * stride
+        raw.extend(rgba[start : start + stride])
 
-    def seg_dist(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
-        vx, vy = bx - ax, by - ay
-        wx, wy = px - ax, py - ay
-        c1 = wx * vx + wy * vy
-        if c1 <= 0:
-            return math.hypot(px - ax, py - ay)
-        c2 = vx * vx + vy * vy
-        if c2 <= c1:
-            return math.hypot(px - bx, py - by)
-        t = c1 / c2
-        return math.hypot(px - (ax + t * vx), py - (ay + t * vy))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes(raw), level=6)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
-    # Isometric cube vertices scaled to icon size
-    r_hex = w * 0.31
-    top = (cx, cy - r_hex)
-    rt = (cx + r_hex * 0.866, cy - r_hex * 0.5)
-    rb = (cx + r_hex * 0.866, cy + r_hex * 0.5)
-    bot = (cx, cy + r_hex)
-    lb = (cx - r_hex * 0.866, cy + r_hex * 0.5)
-    lt = (cx - r_hex * 0.866, cy - r_hex * 0.5)
-    center = (cx, cy)
 
-    edges = [
-        (top, rt), (rt, rb), (rb, bot), (bot, lb), (lb, lt), (lt, top),
-        (lt, center), (rt, center), (center, bot),
-    ]
-    stroke_r = max(0.85, w * 0.042)
+def render_icon_rgba(size: int) -> bytearray:
+    buf = bytearray(size * size * 4)
+    radius = size * 0.225
+    margin = size * 0.08
+    inner_half = (size / 2.0) - margin
 
-    for y in range(h):
-        row = bytearray([0])  # filter type 0
-        for x in range(w):
-            bg_a = rounded_rect_alpha(x, y)
-            if bg_a <= 0.0:
-                row.extend((0, 0, 0, 0))
+    # Rounded-square background + clean container cube motif
+    for y in range(size):
+        dy = abs((y + 0.5) - size / 2.0)
+        for x in range(size):
+            dx = abs((x + 0.5) - size / 2.0)
+            # Signed distance to rounded rectangle
+            qx = max(dx - (inner_half - radius), 0.0)
+            qy = max(dy - (inner_half - radius), 0.0)
+            dist = math.hypot(qx, qy) - radius
+            if dist > 1.0:
                 continue
 
-            # Dark zinc background (#18181b) with subtle vertical sheen
-            t_y = y / max(1, h - 1)
-            br = int(28 - t_y * 6)
-            bg = int(28 - t_y * 6)
-            bb = int(32 - t_y * 6)
+            alpha = 1.0 if dist <= -1.0 else max(0.0, min(1.0, 0.5 - dist * 0.5))
+            t = ((x / size) * 0.55 + (y / size) * 0.45)
+            r = int(10 * (1 - t) + 6 * t)
+            g = int(102 * (1 - t) + 182 * t)
+            b = int(255 * (1 - t) + 212 * t)
 
-            d_min = min(seg_dist(x, y, a[0], a[1], b[0], b[1]) for a, b in edges)
-            fg_cov = max(0.0, min(1.0, (stroke_r + 0.65 - d_min) / 1.3))
+            # White container grid blocks centered inside
+            nx = (x + 0.5) / size
+            ny = (y + 0.5) / size
+            in_block = False
+            blocks = [
+                (0.24, 0.44, 0.37, 0.57),
+                (0.42, 0.44, 0.55, 0.57),
+                (0.60, 0.44, 0.73, 0.57),
+                (0.42, 0.27, 0.55, 0.40),
+                (0.22, 0.61, 0.78, 0.71),
+            ]
+            for x0, y0, x1, y1 in blocks:
+                if x0 <= nx <= x1 and y0 <= ny <= y1:
+                    in_block = True
+                    break
 
-            # Crisp off-white stroke (#f4f4f5)
-            r_col = int(br * (1 - fg_cov) + 244 * fg_cov)
-            g_col = int(bg * (1 - fg_cov) + 244 * fg_cov)
-            b_col = int(bb * (1 - fg_cov) + 245 * fg_cov)
-            a_col = int(round(bg_a * 255))
-            row.extend((r_col, g_col, b_col, a_col))
-        rows.append(bytes(row))
+            if in_block:
+                r, g, b = 255, 255, 255
 
-    raw = b"".join(rows)
-
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+            idx = (y * size + x) * 4
+            buf[idx] = r
+            buf[idx + 1] = g
+            buf[idx + 2] = b
+            buf[idx + 3] = int(round(alpha * 255))
+    return buf
 
 
-def write_ico(out_path: str) -> None:
-    sizes = [16, 32, 48, 256]
-    pngs = [make_png(s) for s in sizes]
-    header = struct.pack("<HHH", 0, 1, len(sizes))
-    offset = 6 + 16 * len(sizes)
-    entries = []
-    for s, data in zip(sizes, pngs):
-        dim = 0 if s >= 256 else s
-        entries.append(struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(data), offset))
-        offset += len(data)
+def build_icns(out_path: str) -> None:
+    entries = [
+        (b"ic07", 128),
+        (b"ic08", 256),
+        (b"ic09", 512),
+    ]
+    chunks = []
+    for ostype, dim in entries:
+        png = encode_png_rgba(dim, dim, render_icon_rgba(dim))
+        chunks.append(ostype + struct.pack(">I", len(png) + 8) + png)
+    body = b"".join(chunks)
+    total_len = len(body) + 8
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, "wb") as f:
-        f.write(header + b"".join(entries) + b"".join(pngs))
+        f.write(b"icns" + struct.pack(">I", total_len) + body)
 
 
 if __name__ == "__main__":
-    here = os.path.dirname(os.path.abspath(__file__))
-    target = os.path.join(here, "app.ico")
-    write_ico(target)
-    print(f"Generated {target} ({os.path.getsize(target)} bytes)")
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    target = os.path.join(script_dir, "AppIcon.icns")
+    build_icns(target)
+    print(f"Generated {target}")

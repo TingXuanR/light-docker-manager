@@ -3,106 +3,72 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"strings"
+	"runtime"
 	"testing"
 )
 
-func TestWinToWSLPath(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-	}{
-		{`D:\WSL\backup`, `/mnt/d/WSL/backup`},
-		{`\\?\C:\Users\Alice\AppData\Roaming\mgr\backup`, `/mnt/c/Users/Alice/AppData/Roaming/mgr/backup`},
-		{`E:\`, `/mnt/e`},
+func TestExpandPath(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("no user home dir available")
 	}
-	for _, c := range cases {
-		got, err := WinToWSLPath(c.in)
-		if err != nil || got != c.want {
-			t.Fatalf("WinToWSLPath(%q) = (%q, %v), want %q", c.in, got, err, c.want)
-		}
-	}
-	if _, err := WinToWSLPath(`\\server\share\dir`); err == nil {
-		t.Fatal("expected UNC path to fail WinToWSLPath")
+	got := ExpandPath("~/Documents/DockerBackups")
+	want := filepath.Join(home, "Documents", "DockerBackups")
+	if got != want {
+		t.Fatalf("ExpandPath mismatch: got %q, want %q", got, want)
 	}
 }
 
 func TestConfigRoundTrip(t *testing.T) {
-	tmp := t.TempDir()
-	path := filepath.Join(tmp, "config.json")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	backupDir := filepath.Join(dir, "backups")
+	composeRoot := filepath.Join(dir, "compose")
 
-	cfg := LoadFrom(path)
-	if len(cfg.ComposeRoots) != 1 || cfg.ComposeRoots[0] != "~/docker" {
-		t.Fatalf("unexpected default composeRoots: %+v", cfg.ComposeRoots)
+	cfg := AppConfig{
+		DockerContext: "orbstack",
+		ComposeRoots:  []string{composeRoot, composeRoot},
+		BackupDir:     backupDir,
+		ListenAddr:    "127.0.0.1:19877",
 	}
-
-	cfg.SelectedDistro = "Debian"
-	cfg.ComposeRoots = []string{"~/docker", "/opt/stacks"}
-	cfg.BackupDir = filepath.Join(tmp, "my-backups")
-	if err := SaveTo(path, cfg); err != nil {
+	if err := SaveTo(cfgPath, cfg); err != nil {
 		t.Fatalf("SaveTo failed: %v", err)
 	}
-
-	reloaded := LoadFrom(path)
-	if reloaded.SelectedDistro != "Debian" || len(reloaded.ComposeRoots) != 2 || reloaded.BackupDir != cfg.BackupDir {
-		t.Fatalf("reloaded mismatch: %+v", reloaded)
-	}
-
-	entries, err := os.ReadDir(tmp)
+	loaded, err := LoadFrom(cfgPath)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("LoadFrom failed: %v", err)
 	}
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".tmp") {
-			t.Fatalf("unexpected leftover temp file: %s", e.Name())
-		}
+	if loaded.DockerContext != "orbstack" {
+		t.Fatalf("expected DockerContext orbstack, got %q", loaded.DockerContext)
 	}
+	if len(loaded.ComposeRoots) != 1 || loaded.ComposeRoots[0] != composeRoot {
+		t.Fatalf("expected deduplicated ComposeRoots, got %+v", loaded.ComposeRoots)
+	}
+	if loaded.BackupDir != backupDir || loaded.ListenAddr != "127.0.0.1:19877" {
+		t.Fatalf("unexpected loaded config: %+v", loaded)
+	}
+}
 
-	bad := AppConfig{
-		ListenAddr:   "0.0.0.0:19876",
-		BackupDir:    cfg.BackupDir,
-		ComposeRoots: []string{"~/docker"},
-	}
-	if err := ValidateAppConfig(bad); err == nil {
-		t.Fatal("expected ValidateAppConfig to reject non-loopback listenAddr")
-	}
-
-	tooManyRoots := AppConfig{
-		ListenAddr:   "127.0.0.1:19876",
-		BackupDir:    cfg.BackupDir,
-		ComposeRoots: make([]string, MaxComposeRoots+1),
-	}
-	for i := range tooManyRoots.ComposeRoots {
-		tooManyRoots.ComposeRoots[i] = "/opt/stack"
-	}
-	if err := ValidateAppConfig(tooManyRoots); err == nil {
-		t.Fatal("expected ValidateAppConfig to reject excessive composeRoots")
+func TestValidateAppConfigRejectsUnsafeListenAddr(t *testing.T) {
+	dir := t.TempDir()
+	_, err := ValidateAppConfig(AppConfig{
+		BackupDir:  filepath.Join(dir, "backups"),
+		ListenAddr: "0.0.0.0:19876",
+	})
+	if err == nil {
+		t.Fatal("expected non-loopback listenAddr to fail")
 	}
 }
 
 func TestDetectHostHardware(t *testing.T) {
 	hw := DetectHostHardware()
-	if hw.TotalRAMGB < 2 || hw.MaxWSLMemGB < 2 || hw.LogicalCPUs < 1 {
-		t.Fatalf("unexpected hardware values: %+v", hw)
+	if hw.CPUCores != runtime.NumCPU() || hw.CPUCores <= 0 {
+		t.Fatalf("unexpected CPUCores: %+v", hw)
 	}
 }
 
-func TestPortableConfigAndDefaultBackup(t *testing.T) {
-	if !isPortableDirCandidate(`D:\WSL\wsl-docker-manager\dist`) {
-		t.Fatal("expected D:\\WSL\\wsl-docker-manager\\dist to be portable-friendly")
-	}
-	if isPortableDirCandidate(`C:\Program Files\wsl-docker-manager`) || isPortableDirCandidate(os.TempDir()) {
-		t.Fatal("system/temp directories must not be portable config candidates")
-	}
-	notADir := filepath.Join(t.TempDir(), "file.exe")
-	if err := os.WriteFile(notADir, []byte("x"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if isPortableDirCandidate(notADir) {
-		t.Fatal("non-directory path must not be a portable config candidate")
-	}
-	def := DefaultAppConfig(`D:\WSL\wsl-docker-manager\dist\config.json`)
-	if !strings.EqualFold(def.BackupDir, `D:\WSL\wsl-docker-manager\backup`) {
-		t.Fatalf("expected parent backup dir for dist/, got %q", def.BackupDir)
+func TestPortableCandidateRejectsAppBundle(t *testing.T) {
+	if isPortableDirCandidate("/Applications/Docker Manager.app/Contents/MacOS") {
+		t.Fatal("expected .app bundle internal directory not to be treated as portable config dir")
 	}
 }

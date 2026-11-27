@@ -1,776 +1,387 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WSL Docker Manager</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Docker Manager · macOS</title>
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <div class="app">
-    <!-- TOP NAVBAR -->
-    <header class="navbar">
-      <div class="nav-inner">
-        <div class="nav-left">
-          <div class="distro-picker tip-left" data-tip="切换发行版">
-            <span class="status-dot" id="wsl-dot" aria-hidden="true"></span>
-            <select id="distro-select" class="distro-select" aria-label="选择 WSL 发行版"></select>
-          </div>
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-wsl-power" data-tip="启动或休眠 WSL">启动</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-open-term" data-tip="打开 WSL 终端">
-            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="1.75" y="2.5" width="12.5" height="11" rx="2" />
-              <path d="M4.5 6.25 6.75 8 4.5 9.75" />
-              <path d="M8.25 10h3" />
-            </svg>
-            <span>终端</span>
-          </button>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="10" width="4" height="4" rx="1"></rect>
+            <rect x="8.5" y="10" width="4" height="4" rx="1"></rect>
+            <rect x="14" y="10" width="4" height="4" rx="1"></rect>
+            <rect x="8.5" y="4.5" width="4" height="4" rx="1"></rect>
+            <path d="M2 15.5c1.5 3.5 5 5.5 10 5.5s9-2.2 10-6.5c-1.5.5-2.8.4-4-.2"></path>
+          </svg>
         </div>
-
-        <nav class="nav-tabs" aria-label="主导航">
-          <button type="button" class="tab-btn active" data-view="containers" data-tip="容器 (1)">
-            <span>容器</span>
-            <span class="tab-count" id="nav-count-containers" hidden>0</span>
-          </button>
-          <button type="button" class="tab-btn" data-view="compose" data-tip="Compose (2)">
-            <span>Compose</span>
-            <span class="tab-count" id="nav-count-compose" hidden>0</span>
-          </button>
-          <button type="button" class="tab-btn" data-view="images" data-tip="镜像 (3)">
-            <span>镜像</span>
-            <span class="tab-count" id="nav-count-images" hidden>0</span>
-          </button>
-          <button type="button" class="tab-btn" data-view="volumes" data-tip="数据卷 (4)">
-            <span>数据卷</span>
-            <span class="tab-count" id="nav-count-volumes" hidden>0</span>
-          </button>
-          <button type="button" class="tab-btn" data-view="backups" data-tip="备份 (5)">
-            <span>备份</span>
-            <span class="tab-count" id="nav-count-backups" hidden>0</span>
-          </button>
-        </nav>
-
-        <div class="nav-actions">
-          <button type="button" class="btn btn-soft btn-sm task-pill" id="btn-task-pill" hidden data-tip="展开后台任务输出">
-            <span class="spinner" aria-hidden="true"></span>
-            <span id="task-pill-text">任务中</span>
-          </button>
-          <button type="button" class="btn btn-soft btn-sm" id="btn-open-settings" data-tip="环境、镜像源、路径与限额">
-            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M2 4.5h6.5M11.5 4.5H14M2 8h2.5M7.5 8H14M2 11.5h7.5M12.5 11.5H14" />
-              <circle cx="10" cy="4.5" r="1.5" />
-              <circle cx="6" cy="8" r="1.5" />
-              <circle cx="11" cy="11.5" r="1.5" />
-            </svg>
-            <span>设置</span>
-            <span class="status-dot warn" id="env-warn-dot" hidden aria-hidden="true"></span>
-          </button>
-
-          <div class="nav-icon-group">
-            <button type="button" class="icon-btn tip-right" id="btn-refresh-now" data-tip="刷新 (R)" aria-label="立即刷新状态">
-              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6" />
-                <path d="M13.5 2.5v2.75H10.75" />
-              </svg>
-            </button>
-            <button type="button" class="icon-btn tip-right" id="btn-theme" data-tip="深色 / 浅色" aria-label="切换深色/浅色外观">
-              <svg class="ico ico-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M13.2 9.9A5.5 5.5 0 0 1 6.1 2.8a5.5 5.5 0 1 0 7.1 7.1Z" />
-              </svg>
-              <svg class="ico ico-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="8" cy="8" r="2.75" />
-                <path d="M8 1.5v1.4M8 13.1v1.4M3.4 3.4l1 1M11.6 11.6l1 1M1.5 8h1.4M13.1 8h1.4M3.4 12.6l1-1M11.6 4.4l1-1" />
-              </svg>
-            </button>
-            <div class="menu-anchor" id="sys-menu-anchor">
-              <button type="button" class="icon-btn tip-right" id="btn-sys-menu" data-tip="系统维护" aria-label="系统维护">
-                <svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                  <circle cx="3.25" cy="8" r="1.25" />
-                  <circle cx="8" cy="8" r="1.25" />
-                  <circle cx="12.75" cy="8" r="1.25" />
-                </svg>
-              </button>
-              <div class="popover" id="sys-popover" hidden>
-                <button type="button" class="pop-item" data-sys="open-docker">打开 Compose 目录</button>
-                <button type="button" class="pop-item" data-sys="open-backup">打开备份目录</button>
-                <div class="pop-sep"></div>
-                <button type="button" class="pop-item" data-sys="restart-docker">重启 Docker</button>
-                <button type="button" class="pop-item" data-sys="drop-cache">释放页缓存</button>
-                <div class="pop-sep"></div>
-                <button type="button" class="pop-item danger pop-item-split" data-sys="shutdown-mgr">
-                  <span>退出</span>
-                  <span class="mgr-mem" id="sidebar-mgr-mem">-- MB</span>
-                </button>
-                <div class="pop-foot"><span id="brand-ver">wsl-docker-manager v1.0.0</span></div>
-              </div>
-            </div>
-          </div>
+        <div class="brand-text">
+          <strong>Docker Manager</strong>
+          <span>Apple Silicon</span>
         </div>
       </div>
-    </header>
 
-    <!-- MAIN WORKSPACE -->
-    <main class="workspace">
-      <div class="container">
-        <!-- HOST TELEMETRY STRIP -->
-        <section class="vitals-grid" aria-label="资源状态">
-          <div class="vital-card vital-link tip-left" id="chip-state" role="button" tabindex="0" data-tip="查看运行环境">
-            <div class="vital-label">状态</div>
-            <div class="vital-value-row">
-              <strong class="vital-val" id="wsl-state-text">检测中</strong>
-            </div>
-            <div class="vital-sub" id="wsl-sub-text">--</div>
-          </div>
+      <div class="ctx-box">
+        <label for="ctxSelect" class="ctx-label">Docker 上下文</label>
+        <select id="ctxSelect" class="select-input" title="切换本地 Docker CLI Context"></select>
+      </div>
 
-          <div class="vital-card vital-link" id="chip-mem" role="button" tabindex="0" data-tip="调整内存与 CPU 限额">
-            <div class="vital-label">内存</div>
-            <div class="vital-value-row">
-              <strong class="vital-val" id="top-mem">--</strong>
-            </div>
-            <svg class="meter-svg" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
-              <rect class="meter-track" width="100" height="4" rx="2" />
-              <rect class="meter-bar" id="mem-meter-bar" width="0" height="4" rx="2" />
-            </svg>
-            <div class="vital-sub" id="mem-sub-text">--</div>
-          </div>
+      <nav class="nav-list" aria-label="主导航">
+        <button class="nav-item is-active" data-tab="overview" type="button">概览</button>
+        <button class="nav-item" data-tab="containers" type="button">容器</button>
+        <button class="nav-item" data-tab="compose" type="button">Compose</button>
+        <button class="nav-item" data-tab="images" type="button">镜像</button>
+        <button class="nav-item" data-tab="volumes" type="button">数据卷</button>
+        <button class="nav-item" data-tab="backups" type="button">备份恢复</button>
+      </nav>
 
-          <div class="vital-card vital-link" id="chip-disk" role="button" tabindex="0" data-tip="查看存储位置">
-            <div class="vital-label">存储</div>
-            <div class="vital-value-row">
-              <strong class="vital-val" id="top-disk">--</strong>
-            </div>
-            <div class="vital-sub" id="disk-sub-text">--</div>
-          </div>
+      <div class="sidebar-footer">
+        <button id="openSettingsBtn" class="btn btn-secondary btn-full" type="button" title="打开环境、镜像源与路径设置">设置</button>
+        <button id="shutdownBtn" class="btn btn-ghost btn-full" type="button" title="关闭后台本地 HTTP 服务">退出服务</button>
+      </div>
+    </aside>
 
-          <div class="vital-card" id="chip-gpu" hidden>
-            <div class="vital-label">GPU</div>
-            <div class="vital-value-row">
-              <strong class="vital-val" id="top-gpu">--</strong>
-            </div>
-            <svg class="meter-svg" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
-              <rect class="meter-track" width="100" height="4" rx="2" />
-              <rect class="meter-bar" id="gpu-meter-bar" width="0" height="4" rx="2" />
-            </svg>
-            <div class="vital-sub" id="gpu-sub-text">--</div>
-          </div>
-        </section>
+    <main class="main-area">
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle">环境概览</h1>
+          <p id="pageSubtitle" class="muted">macOS 原生 Docker 引擎与容器状态</p>
+        </div>
+        <div class="topbar-actions">
+          <button id="startDockerBtn" class="btn btn-warning is-hidden" type="button" title="启动本机已安装的 OrbStack / Docker Desktop">启动 Docker</button>
+          <button id="openTerminalBtn" class="btn btn-secondary" type="button" title="打开 macOS Terminal.app 终端">终端</button>
+          <button id="refreshAllBtn" class="btn btn-primary" type="button" title="立即重新探测引擎与资源列表">刷新</button>
+        </div>
+      </header>
 
-        <!-- DIAGNOSTIC BANNER -->
-        <div class="diag-banner" id="diag-banner" hidden>
-          <div class="diag-head">
-            <strong id="diag-title">待处理项</strong>
-          </div>
-          <div class="diag-list" id="diag-list"></div>
+      <div id="toastBanner" class="toast is-hidden" role="status"></div>
+
+      <section id="tab-overview" class="tab-panel">
+        <div class="kpi-grid">
+          <article class="kpi-card">
+            <div class="kpi-label">Docker 引擎</div>
+            <div id="kpiEngineValue" class="kpi-value">检测中…</div>
+            <div id="kpiEngineSub" class="kpi-sub">-</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-label">运行中容器</div>
+            <div id="kpiContainersValue" class="kpi-value">0 / 0</div>
+            <div id="kpiContainersSub" class="kpi-sub">等待探测</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-label">镜像与数据卷</div>
+            <div id="kpiStorageValue" class="kpi-value">0 · 0</div>
+            <div id="kpiStorageSub" class="kpi-sub">本地资源统计</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-label">内存与磁盘</div>
+            <div id="kpiMemoryValue" class="kpi-value">-</div>
+            <progress id="kpiMemProgress" class="meter-progress" value="0" max="100"></progress>
+            <div id="kpiMemorySub" class="kpi-sub">-</div>
+          </article>
         </div>
 
-        <!-- VIEW: CONTAINERS -->
-        <section class="view active" id="view-containers">
-          <div class="section-bar">
-            <div class="segmented" id="container-filter">
-              <button type="button" class="seg active" data-filter="all">全部 <span class="seg-count" id="cnt-filter-all">0</span></button>
-              <button type="button" class="seg" data-filter="running">运行中 <span class="seg-count" id="cnt-filter-running">0</span></button>
-              <button type="button" class="seg" data-filter="stopped">已停止 <span class="seg-count" id="cnt-filter-stopped">0</span></button>
-            </div>
-            <div class="section-actions">
-              <div class="search-field">
-                <svg class="search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="7" cy="7" r="4.75" />
-                  <path d="M10.5 10.5L14 14" />
-                </svg>
-                <input type="search" class="input input-sm search-input" id="container-search" placeholder="搜索容器..." />
-                <kbd class="kbd-hint" aria-hidden="true">/</kbd>
-              </div>
-              <button type="button" class="btn btn-primary btn-sm" id="btn-open-run">+ 运行容器</button>
-            </div>
-          </div>
+        <div class="action-strip">
+          <button id="openRunModalBtn" class="btn btn-primary" type="button">+ 启动容器</button>
+          <button id="openFinderBtn" class="btn btn-secondary" type="button" title="在 Finder 中打开备份归档目录">打开备份目录</button>
+          <button id="pruneSafeBtn" class="btn btn-secondary" type="button" title="仅清理悬空镜像与构建缓存，不删除数据卷">安全清理</button>
+        </div>
 
-          <div class="panel">
-            <table class="tbl">
-              <thead>
-                <tr>
-                  <th>容器</th>
-                  <th>状态</th>
-                  <th>端口</th>
-                  <th class="col-act"></th>
-                </tr>
-              </thead>
-              <tbody id="containers-tbody"></tbody>
-            </table>
-            <div class="empty" id="containers-empty" hidden>暂无容器</div>
+        <div class="panel-card">
+          <div class="panel-head">
+            <h2>运行诊断</h2>
+            <span id="overviewTimestamp" class="muted"></span>
           </div>
-        </section>
+          <div id="diagList" class="diag-list"></div>
+        </div>
+      </section>
 
-        <!-- VIEW: COMPOSE -->
-        <section class="view" id="view-compose">
-          <div class="section-bar">
-            <div class="section-caption">
-              <code class="code-chip mono" id="compose-roots-label">~/docker</code>
-            </div>
-            <div class="section-actions">
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-open-compose-dir">打开目录</button>
-              <button type="button" class="btn btn-primary btn-sm" id="btn-new-compose">+ 新建</button>
-            </div>
-          </div>
+      <section id="tab-containers" class="tab-panel is-hidden">
+        <div class="toolbar">
+          <input id="containerFilter" class="text-input" type="search" placeholder="筛选容器名称或镜像…">
+          <button id="openRunModalBtn2" class="btn btn-primary" type="button">+ 启动容器</button>
+        </div>
+        <div class="panel-card table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>容器</th>
+                <th>镜像</th>
+                <th>状态</th>
+                <th>端口</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="containersTbody"></tbody>
+          </table>
+        </div>
+      </section>
 
-          <div class="panel">
-            <div class="stack-list" id="compose-list"></div>
-            <div class="empty" id="compose-empty" hidden>暂无项目</div>
-          </div>
-        </section>
+      <section id="tab-compose" class="tab-panel is-hidden">
+        <div class="toolbar">
+          <span class="muted">自动扫描已配置的 Compose 目录及运行中编排栈</span>
+          <button id="openCreateComposeBtn" class="btn btn-primary" type="button">+ 新建项目</button>
+        </div>
+        <div class="panel-card table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>项目</th>
+                <th>工作目录</th>
+                <th>状态</th>
+                <th>服务</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="composeTbody"></tbody>
+          </table>
+        </div>
+      </section>
 
-        <!-- VIEW: IMAGES -->
-        <section class="view" id="view-images">
-          <div class="section-bar">
-            <div class="segmented" id="image-filter">
-              <button type="button" class="seg active" data-ifilter="all">全部 <span class="seg-count" id="cnt-img-all">0</span></button>
-              <button type="button" class="seg" data-ifilter="used">使用中 <span class="seg-count" id="cnt-img-used">0</span></button>
-              <button type="button" class="seg" data-ifilter="unused">空闲 <span class="seg-count" id="cnt-img-unused">0</span></button>
-            </div>
-            <div class="section-actions">
-              <div class="search-field">
-                <svg class="search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="7" cy="7" r="4.75" />
-                  <path d="M10.5 10.5L14 14" />
-                </svg>
-                <input type="search" class="input input-sm search-input" id="image-search" placeholder="搜索镜像..." />
-                <kbd class="kbd-hint" aria-hidden="true">/</kbd>
-              </div>
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-open-mirrors">镜像源</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-prune-safe">清理缓存</button>
-              <button type="button" class="btn btn-primary btn-sm" id="btn-open-pull">+ 拉取</button>
-            </div>
-          </div>
+      <section id="tab-images" class="tab-panel is-hidden">
+        <div class="toolbar">
+          <input id="pullImageInput" class="text-input" type="text" placeholder="输入镜像名拉取，例如 nginx:alpine">
+          <button id="pullImageBtn" class="btn btn-primary" type="button">拉取镜像</button>
+        </div>
+        <div class="panel-card table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>仓库与标签</th>
+                <th>镜像 ID</th>
+                <th>体积</th>
+                <th>创建时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="imagesTbody"></tbody>
+          </table>
+        </div>
+      </section>
 
-          <div class="panel">
-            <table class="tbl">
-              <thead>
-                <tr>
-                  <th>镜像</th>
-                  <th>标签</th>
-                  <th>体积</th>
-                  <th>状态</th>
-                  <th class="col-act"></th>
-                </tr>
-              </thead>
-              <tbody id="images-tbody"></tbody>
-            </table>
-            <div class="empty" id="images-empty" hidden>暂无镜像</div>
-          </div>
-        </section>
+      <section id="tab-volumes" class="tab-panel is-hidden">
+        <div class="panel-card table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>数据卷名称</th>
+                <th>驱动</th>
+                <th>占用</th>
+                <th>引用数</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="volumesTbody"></tbody>
+          </table>
+        </div>
+      </section>
 
-        <!-- VIEW: VOLUMES -->
-        <section class="view" id="view-volumes">
-          <div class="section-bar">
-            <div class="segmented" id="volume-filter">
-              <button type="button" class="seg active" data-vfilter="all">全部 <span class="seg-count" id="cnt-vol-all">0</span></button>
-              <button type="button" class="seg" data-vfilter="used">使用中 <span class="seg-count" id="cnt-vol-used">0</span></button>
-              <button type="button" class="seg" data-vfilter="unused">空闲 <span class="seg-count" id="cnt-vol-unused">0</span></button>
-            </div>
-            <div class="section-actions">
-              <div class="search-field">
-                <svg class="search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="7" cy="7" r="4.75" />
-                  <path d="M10.5 10.5L14 14" />
-                </svg>
-                <input type="search" class="input input-sm search-input" id="volume-search" placeholder="搜索数据卷..." />
-                <kbd class="kbd-hint" aria-hidden="true">/</kbd>
-              </div>
-              <button type="button" class="btn btn-primary btn-sm" id="btn-open-export-vol">导出</button>
-            </div>
-          </div>
-
-          <div class="panel">
-            <table class="tbl">
-              <thead>
-                <tr>
-                  <th>名称</th>
-                  <th>大小</th>
-                  <th>状态</th>
-                  <th class="col-act"></th>
-                </tr>
-              </thead>
-              <tbody id="volumes-tbody"></tbody>
-            </table>
-            <div class="empty" id="volumes-empty" hidden>暂无数据卷</div>
-          </div>
-        </section>
-
-        <!-- VIEW: BACKUPS -->
-        <section class="view" id="view-backups">
-          <div class="section-bar">
-            <div class="section-caption">
-              <div class="segmented" id="backup-filter">
-                <button type="button" class="seg active" data-bkind="images">镜像 <span class="seg-count" id="cnt-bak-images">0</span></button>
-                <button type="button" class="seg" data-bkind="volumes">数据卷 <span class="seg-count" id="cnt-bak-volumes">0</span></button>
-              </div>
-              <code class="code-chip mono" id="backup-root-label">--</code>
-            </div>
-            <div class="section-actions">
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-open-backup-dir">打开目录</button>
-              <button type="button" class="btn btn-primary btn-sm" id="btn-open-export">+ 导出</button>
-            </div>
-          </div>
-
-          <div class="panel">
-            <table class="tbl">
-              <thead>
-                <tr>
-                  <th>文件名</th>
-                  <th>体积</th>
-                  <th>时间</th>
-                  <th class="col-act"></th>
-                </tr>
-              </thead>
-              <tbody id="backups-tbody"></tbody>
-            </table>
-            <div class="empty" id="backups-empty" hidden>暂无归档</div>
-          </div>
-        </section>
-      </div>
+      <section id="tab-backups" class="tab-panel is-hidden">
+        <div class="toolbar">
+          <div class="muted">备份目录：<code id="backupDirLabel">~/Documents/DockerBackups</code>（<span id="backupTotalLabel">0 B</span>）</div>
+          <button id="openFinderBtn2" class="btn btn-secondary" type="button">在 Finder 打开</button>
+        </div>
+        <div class="panel-card table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>归档文件名</th>
+                <th>类型</th>
+                <th>大小</th>
+                <th>修改时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="backupsTbody"></tbody>
+          </table>
+        </div>
+      </section>
     </main>
-
-    <!-- TASK CONSOLE -->
-    <section class="task-bar" id="task-console" hidden>
-      <div class="task-head">
-        <div class="task-inner">
-          <div class="task-title-wrap">
-            <span class="spinner" id="task-spinner" hidden></span>
-            <span id="task-console-title">任务输出</span>
-          </div>
-          <div class="row-actions">
-            <button type="button" class="btn btn-soft btn-xs danger-hover" id="btn-cancel-task" hidden>中止任务</button>
-            <button type="button" class="btn btn-soft btn-xs" id="btn-clear-console">清空</button>
-            <button type="button" class="btn btn-soft btn-xs" id="btn-close-console">收起</button>
-          </div>
-        </div>
-      </div>
-      <div class="task-body-wrap">
-        <pre class="task-pre" id="task-console-body"></pre>
-      </div>
-    </section>
   </div>
 
-  <!-- DRAWER: LOGS -->
-  <div class="backdrop" id="logs-backdrop" hidden>
-    <aside class="drawer">
-      <div class="drawer-head">
-        <h2 id="logs-title">容器日志</h2>
-        <button type="button" class="icon-btn" id="btn-close-logs" title="关闭 (Esc)" aria-label="关闭">
-          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
+  <!-- Run Container Modal -->
+  <div id="runModal" class="modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="runModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="runModalTitle">启动新容器</h3>
+        <button class="modal-close" data-close="runModal" type="button">×</button>
       </div>
-      <div class="drawer-tools">
-        <input type="search" class="input input-sm" id="logs-filter" placeholder="过滤..." />
-        <select class="input input-sm" id="logs-tail" aria-label="日志行数">
-          <option value="100">100 行</option>
-          <option value="300" selected>300 行</option>
-          <option value="1000">1000 行</option>
-        </select>
-        <label class="chk">
-          <input type="checkbox" id="logs-follow" checked />
-          <span>实时</span>
+      <div class="modal-body form-grid">
+        <label>镜像名称 *
+          <input id="runImage" class="text-input" type="text" placeholder="例如 nginx:alpine">
         </label>
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-logs">复制</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-download-logs">下载</button>
-      </div>
-      <pre class="log-pre" id="logs-pre"></pre>
-    </aside>
-  </div>
-
-  <!-- DRAWER: COMPOSE YAML EDITOR -->
-  <div class="backdrop" id="editor-backdrop" hidden>
-    <aside class="drawer drawer-wide">
-      <div class="drawer-head">
-        <div class="head-stack">
-          <h2 id="editor-title">编辑配置</h2>
-          <div class="meta-tag mono" id="editor-path">--</div>
-        </div>
-        <button type="button" class="icon-btn" id="btn-close-editor" title="关闭 (Esc)" aria-label="关闭">
-          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
-      </div>
-      <div class="drawer-tools">
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-validate-yaml">校验语法</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-save-yaml">保存 (Ctrl+S)</button>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-save-up-yaml">保存并启动</button>
-        <span class="meta-tag" id="editor-status"></span>
-      </div>
-      <textarea class="yaml-editor" id="yaml-textarea" spellcheck="false"></textarea>
-    </aside>
-  </div>
-
-  <!-- DRAWER: SETTINGS (SETUP + MIRRORS + PATHS + .WSLCONFIG) -->
-  <div class="backdrop" id="settings-backdrop" hidden>
-    <aside class="drawer drawer-medium">
-      <div class="drawer-head">
-        <h2>设置</h2>
-        <button type="button" class="icon-btn" id="btn-close-settings" title="关闭 (Esc)" aria-label="关闭">
-          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
-      </div>
-
-      <div class="segmented" id="settings-tabs">
-        <button type="button" class="seg active" data-stab="setup">环境</button>
-        <button type="button" class="seg" data-stab="mirrors">镜像源</button>
-        <button type="button" class="seg" data-stab="paths">路径</button>
-        <button type="button" class="seg" data-stab="wsl">限额</button>
-      </div>
-
-      <form id="mirrors-form" class="settings-form settings-scroll" hidden>
-        <div class="meta-tag mono" id="mirror-status-hint">读取中...</div>
-        <label class="field">
-          <div class="field-row">
-            <span>阿里云加速地址</span>
-            <a class="field-link" href="https://cr.console.aliyun.com/cn-hangzhou/instances/mirrors" target="_blank" rel="noopener noreferrer">控制台 ↗</a>
-          </div>
-          <input type="text" class="input mono" id="mirror-aliyun-input" placeholder="https://xxxx.mirror.aliyuncs.com 或前缀 ID" />
+        <label>容器名称（可选）
+          <input id="runName" class="text-input" type="text" placeholder="例如 my-web">
         </label>
-        <label class="field">
-          <span>自定义加速源（每行一个）</span>
-          <textarea class="yaml-editor setup-textarea" id="mirror-custom-textarea" spellcheck="false" placeholder="https://docker.m.daocloud.io"></textarea>
-          <div class="preset-bar">
-            <button type="button" class="preset-chip" data-mirror-add="https://docker.m.daocloud.io">+ DaoCloud</button>
-            <button type="button" class="preset-chip" data-mirror-add="https://docker.1ms.run">+ 毫秒镜像</button>
-            <button type="button" class="preset-chip" id="btn-clear-mirrors">清空</button>
-          </div>
+        <label>端口映射（每行一条，如 8080:80）
+          <textarea id="runPorts" class="text-area" rows="2" placeholder="8080:80"></textarea>
         </label>
-        <div class="setup-card">
-          <div class="setup-card-head">
-            <strong>APT 软件源 (Ubuntu / Debian)</strong>
-            <button type="button" class="btn btn-secondary btn-xs" id="btn-switch-apt-aliyun">切换阿里云</button>
-          </div>
-        </div>
-        <div class="settings-foot">
-          <button type="submit" class="btn btn-primary" id="btn-save-mirrors">保存生效</button>
-        </div>
-      </form>
-
-      <div id="setup-panel" class="settings-form settings-scroll">
-        <div class="setup-card">
-          <div class="setup-card-head">
-            <strong>运行环境</strong>
-            <button type="button" class="btn btn-secondary btn-xs" id="btn-recheck-env">重检</button>
-          </div>
-          <div class="setup-list" id="env-check-list"></div>
-        </div>
-
-        <div class="setup-card">
-          <div class="setup-card-head">
-            <strong>Docker Engine</strong>
-          </div>
-          <label class="field">
-            <span>安装源</span>
-            <select id="install-docker-mirror" class="input input-sm">
-              <option value="aliyun">阿里云镜像（推荐）</option>
-              <option value="official">Docker 官方源</option>
-            </select>
-          </label>
-          <label class="chk">
-            <input type="checkbox" id="install-switch-apt" checked />
-            <span>同步切换 APT 阿里云源</span>
-          </label>
-          <label class="field">
-            <span>加速地址（可选）</span>
-            <input type="text" class="input input-sm mono" id="install-acr-mirror" placeholder="https://xxxx.mirror.aliyuncs.com 或 ID" />
-          </label>
-          <div class="setup-actions">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-install-docker">安装 Docker</button>
-          </div>
-        </div>
-
-        <div class="setup-card">
-          <div class="setup-card-head">
-            <strong>安装 WSL 发行版</strong>
-          </div>
-          <label class="field">
-            <span>发行版</span>
-            <input type="text" class="input input-sm mono" id="install-wsl-distro" list="online-distros-datalist" value="Ubuntu-24.04" placeholder="如 Ubuntu-24.04" />
-            <datalist id="online-distros-datalist"></datalist>
-          </label>
-          <label class="field">
-            <div class="field-row">
-              <span>安装目录</span>
-              <button type="button" class="preset-chip" id="btn-fill-wsl-loc">推荐 D:\WSL</button>
-            </div>
-            <input type="text" class="input input-sm mono" id="install-wsl-location" placeholder="留空默认，或如 D:\WSL\Ubuntu-24.04" />
-          </label>
-          <div class="setup-actions">
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-install-wsl">安装</button>
-          </div>
-        </div>
-      </div>
-
-      <form id="paths-form" class="settings-form settings-scroll" hidden>
-        <div class="setup-card">
-          <div class="setup-card-head">
-            <strong>当前存储位置</strong>
-          </div>
-          <div class="storage-kv">
-            <div class="storage-row"><span class="storage-k">虚拟磁盘</span><code class="storage-v mono" id="storage-vhdx-path">--</code></div>
-            <div class="storage-row"><span class="storage-k">配置文件</span><code class="storage-v mono" id="cfg-file-path">--</code></div>
-            <div class="storage-row"><span class="storage-k">全局限额</span><code class="storage-v mono" id="storage-wslcfg-path">--</code></div>
-          </div>
-        </div>
-        <label class="field">
-          <span>备份目录</span>
-          <input type="text" class="input" id="cfg-backup-dir" placeholder="D:\WSL\backup" required />
+        <label>挂载卷（每行一条，如 ~/Sites:/usr/share/nginx/html:ro）
+          <textarea id="runVolumes" class="text-area" rows="2" placeholder="~/Projects/data:/data"></textarea>
         </label>
-        <label class="field">
-          <span>Compose 目录（每行一个）</span>
-          <textarea class="yaml-editor paths-textarea" id="cfg-compose-roots" spellcheck="false" placeholder="~/docker&#10;/opt/stacks"></textarea>
+        <label>环境变量（每行 KEY=VALUE）
+          <textarea id="runEnv" class="text-area" rows="2" placeholder="TZ=Asia/Shanghai"></textarea>
         </label>
-        <div class="settings-foot">
-          <button type="submit" class="btn btn-primary">保存</button>
-        </div>
-      </form>
-
-      <form id="wslconfig-form" class="settings-form" hidden>
-        <div class="meta-tag mono" id="wslcfg-file-path">重启 WSL 后生效</div>
-        <label class="field">
-          <span id="lbl-mem-max">内存上限 (GB)</span>
-          <input type="number" class="input" id="cfg-memory" min="2" max="28" required />
-        </label>
-        <label class="field">
-          <span id="lbl-cpu-max">CPU 核心</span>
-          <input type="number" class="input" id="cfg-processors" min="1" max="24" required />
-        </label>
-        <label class="field">
-          <span>Swap (GB)</span>
-          <input type="number" class="input" id="cfg-swap" min="0" max="32" required />
-        </label>
-        <label class="field">
-          <span>内存回收</span>
-          <select id="cfg-reclaim" class="input">
-            <option value="gradual">gradual（推荐）</option>
-            <option value="dropcache">dropcache</option>
-            <option value="disabled">disabled</option>
+        <label>重启策略
+          <select id="runRestart" class="select-input">
+            <option value="">不自动重启</option>
+            <option value="unless-stopped" selected>unless-stopped</option>
+            <option value="always">always</option>
+            <option value="on-failure:5">on-failure:5</option>
           </select>
         </label>
-        <label class="chk">
-          <input type="checkbox" id="cfg-localhost" />
-          <span>localhostForwarding</span>
-        </label>
-        <label class="chk">
-          <input type="checkbox" id="cfg-autoproxy" />
-          <span>跟随系统代理 (autoProxy)</span>
-        </label>
-        <div class="settings-foot">
-          <button type="submit" class="btn btn-primary">保存</button>
-        </div>
-      </form>
-    </aside>
-  </div>
-
-  <!-- MODAL: RUN CONTAINER -->
-  <div class="modal-backdrop" id="run-container-backdrop" hidden>
-    <div class="modal modal-md">
-      <div class="drawer-head">
-        <h2>运行容器</h2>
-        <button type="button" class="icon-btn" id="btn-close-run" title="关闭 (Esc)" aria-label="关闭">
-          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
       </div>
-      <form id="run-container-form" class="settings-form">
-        <div class="preset-bar" id="run-presets">
-          <button type="button" class="preset-chip" data-run-preset="nginx">Nginx</button>
-          <button type="button" class="preset-chip" data-run-preset="redis">Redis</button>
-          <button type="button" class="preset-chip" data-run-preset="mysql">MySQL 8</button>
-          <button type="button" class="preset-chip" data-run-preset="postgres">Postgres 16</button>
-          <button type="button" class="preset-chip" data-run-preset="reset">清空</button>
-        </div>
-        <label class="field">
-          <span>镜像</span>
-          <input type="text" class="input mono" id="run-image" list="local-images-datalist" placeholder="nginx:alpine" required />
-          <datalist id="local-images-datalist"></datalist>
-        </label>
-        <div class="modal-grid">
-          <label class="field">
-            <span>名称</span>
-            <input type="text" class="input mono" id="run-name" placeholder="可选" />
-          </label>
-          <label class="field">
-            <span>重启策略</span>
-            <select id="run-restart" class="input">
-              <option value="unless-stopped" selected>unless-stopped</option>
-              <option value="always">always</option>
-              <option value="on-failure">on-failure</option>
-              <option value="no">no</option>
-            </select>
-          </label>
-        </div>
-        <div class="modal-grid">
-          <label class="field">
-            <div class="field-row">
-              <span>端口</span>
-              <span class="field-hint">127.0.0.1:宿主:容器</span>
-            </div>
-            <textarea class="yaml-editor run-textarea" id="run-ports" spellcheck="false" placeholder="127.0.0.1:8080:80"></textarea>
-          </label>
-          <label class="field">
-            <span>挂载卷</span>
-            <textarea class="yaml-editor run-textarea" id="run-volumes" spellcheck="false" placeholder="app_data:/data"></textarea>
-          </label>
-        </div>
-        <label class="field">
-          <span>环境变量</span>
-          <textarea class="yaml-editor run-textarea" id="run-env" spellcheck="false" placeholder="TZ=Asia/Shanghai"></textarea>
-        </label>
-        <label class="chk" id="run-gpus-wrap" hidden>
-          <input type="checkbox" id="run-gpus" />
-          <span>启用 GPU (--gpus all)</span>
-        </label>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-secondary" id="btn-cancel-run">取消</button>
-          <button type="submit" class="btn btn-primary">启动</button>
-        </div>
-      </form>
+      <div class="modal-foot">
+        <button class="btn btn-secondary" data-close="runModal" type="button">取消</button>
+        <button id="submitRunBtn" class="btn btn-primary" type="button">启动容器</button>
+      </div>
     </div>
   </div>
 
-  <!-- MODAL: PULL IMAGE -->
-  <div class="modal-backdrop" id="pull-backdrop" hidden>
-    <div class="modal modal-sm">
-      <div class="drawer-head">
-        <h2>拉取镜像</h2>
-        <button type="button" class="icon-btn" id="btn-close-pull" title="关闭 (Esc)" aria-label="关闭">
-          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
+  <!-- Settings Modal (3 Tabs: 环境 · 镜像源 · 路径) -->
+  <div id="settingsModal" class="modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="settingsModalTitle">设置</h3>
+        <button class="modal-close" data-close="settingsModal" type="button">×</button>
       </div>
-      <form id="pull-form" class="settings-form">
-        <label class="field">
-          <span>镜像:标签</span>
-          <input type="text" class="input" id="pull-ref" placeholder="nginx:alpine" required />
-        </label>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-secondary" id="btn-cancel-pull">取消</button>
-          <button type="submit" class="btn btn-primary">拉取</button>
+      <div class="modal-tabs" role="tablist">
+        <button class="modal-tab is-active" data-stab="env" type="button">环境</button>
+        <button class="modal-tab" data-stab="mirrors" type="button">镜像源</button>
+        <button class="modal-tab" data-stab="paths" type="button">路径</button>
+      </div>
+      <div class="modal-body">
+        <div id="stab-env" class="stab-panel">
+          <div class="info-list">
+            <div class="info-row"><span>宿主芯片与内存</span><strong id="hwInfoLabel">-</strong></div>
+            <div class="info-row"><span>当前引擎后端</span><strong id="backendInfoLabel">-</strong></div>
+            <div class="info-row"><span>守护配置路径</span><code id="daemonPathLabel">-</code></div>
+          </div>
+          <p class="hint-text">提示：macOS 版直接管理本地 OrbStack、Docker Desktop 或 Colima，无需额外配置虚拟机。</p>
         </div>
-      </form>
-    </div>
-  </div>
 
-  <!-- MODAL: EXPORT BACKUP -->
-  <div class="modal-backdrop" id="export-backdrop" hidden>
-    <div class="modal modal-sm">
-      <div class="drawer-head">
-        <h2>导出备份</h2>
-        <button type="button" class="icon-btn" id="btn-close-export" title="关闭 (Esc)" aria-label="关闭">
-          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
-      </div>
-      <div class="settings-form">
-        <div class="segmented" id="export-type-switch">
-          <button type="button" class="seg active" data-kind="image">镜像 (.tar)</button>
-          <button type="button" class="seg" data-kind="volume">数据卷 (.tar.gz)</button>
+        <div id="stab-mirrors" class="stab-panel is-hidden">
+          <label>Registry 加速镜像源（每行一个 HTTPS 地址）
+            <textarea id="mirrorsInput" class="text-area" rows="4" placeholder="https://docker.m.daocloud.io"></textarea>
+          </label>
+          <div class="inline-actions">
+            <button id="fillMirrorPresetsBtn" class="btn btn-secondary" type="button">填充推荐加速源</button>
+            <button id="saveMirrorsBtn" class="btn btn-primary" type="button">保存镜像源</button>
+          </div>
+          <p class="hint-text">保存后会更新 daemon 配置，重启 OrbStack 或 Docker Desktop 后生效。</p>
         </div>
-        <label class="field" id="export-image-field">
-          <span>镜像</span>
-          <select id="export-image-select" class="input"></select>
-        </label>
-        <label class="field" id="export-volume-field" hidden>
-          <span>数据卷</span>
-          <select id="export-volume-select" class="input"></select>
-        </label>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-secondary" id="btn-cancel-export">取消</button>
-          <button type="button" class="btn btn-primary" id="btn-do-export">导出</button>
+
+        <div id="stab-paths" class="stab-panel is-hidden">
+          <div class="form-grid">
+            <label>Compose 扫描根目录（每行一个路径，如 ~/Projects）
+              <textarea id="composeRootsInput" class="text-area" rows="3" placeholder="/Users/developer/Projects"></textarea>
+            </label>
+            <label>备份归档目录
+              <input id="backupDirInput" class="text-input" type="text" placeholder="~/Documents/DockerBackups">
+            </label>
+            <label>本地监听地址（仅限 127.0.0.1 / localhost）
+              <input id="listenAddrInput" class="text-input" type="text" placeholder="127.0.0.1:19876">
+            </label>
+          </div>
+          <div class="inline-actions">
+            <button id="saveSettingsBtn" class="btn btn-primary" type="button">保存路径配置</button>
+          </div>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- MODAL: NEW COMPOSE -->
-  <div class="modal-backdrop" id="new-compose-backdrop" hidden>
-    <div class="modal">
-      <div class="drawer-head">
-        <h2>新建 Compose</h2>
-        <button type="button" class="icon-btn" id="btn-close-new-compose" title="关闭 (Esc)" aria-label="关闭">
-          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
+  <!-- Create Compose Modal -->
+  <div id="createComposeModal" class="modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="createComposeTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="createComposeTitle">新建 Compose 项目</h3>
+        <button class="modal-close" data-close="createComposeModal" type="button">×</button>
       </div>
-      <div class="modal-grid">
-        <label class="field">
-          <span>名称</span>
-          <input type="text" class="input" id="new-compose-name" placeholder="redis-local" />
+      <div class="modal-body form-grid">
+        <label>保存根目录
+          <select id="composeRootSelect" class="select-input"></select>
         </label>
-        <label class="field">
-          <span>模板</span>
-          <select id="new-compose-template" class="input">
-            <option value="blank">空白</option>
-            <option value="nginx">Nginx</option>
-            <option value="redis">Redis</option>
-            <option value="mysql">MySQL 8.0</option>
+        <label>项目名称（小写字母、数字、连字符）
+          <input id="newComposeName" class="text-input" type="text" placeholder="例如 my-stack">
+        </label>
+        <label>YAML 模板
+          <select id="composeTemplateSelect" class="select-input">
+            <option value="nginx">Nginx 静态站点</option>
+            <option value="redis">Redis 缓存</option>
+            <option value="postgres">PostgreSQL 数据库</option>
+            <option value="blank">空白模板</option>
           </select>
         </label>
-        <label class="field" id="new-compose-root-field" hidden>
-          <span>目录</span>
-          <select id="new-compose-root" class="input"></select>
+        <label>docker-compose.yml 内容
+          <textarea id="newComposeContent" class="text-area code-area" rows="10"></textarea>
         </label>
       </div>
-      <textarea class="yaml-editor modal-editor" id="new-compose-yaml" spellcheck="false"></textarea>
       <div class="modal-foot">
-        <button type="button" class="btn btn-secondary" id="btn-cancel-new-compose">取消</button>
-        <button type="button" class="btn btn-primary" id="btn-create-compose">创建</button>
+        <button class="btn btn-secondary" data-close="createComposeModal" type="button">取消</button>
+        <button id="submitCreateComposeBtn" class="btn btn-primary" type="button">创建项目</button>
       </div>
     </div>
   </div>
 
-  <!-- MODAL: RESTORE VOLUME -->
-  <div class="modal-backdrop" id="restore-vol-backdrop" hidden>
-    <div class="modal modal-sm">
-      <div class="drawer-head">
-        <h2>恢复数据卷归档</h2>
-        <button type="button" class="icon-btn" id="btn-close-restore-vol" title="关闭 (Esc)" aria-label="关闭">
-          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
+  <!-- Edit Compose Modal -->
+  <div id="composeEditorModal" class="modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="composeEditorTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="composeEditorTitle">编辑 Compose 配置</h3>
+        <button class="modal-close" data-close="composeEditorModal" type="button">×</button>
       </div>
-      <form id="restore-vol-form" class="settings-form">
-        <div class="meta-tag mono" id="restore-vol-file">--</div>
-        <label class="field">
-          <span>目标数据卷名称</span>
-          <input type="text" class="input" id="restore-vol-target" required />
-        </label>
-        <p class="confirm-msg" id="restore-vol-warn"></p>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-secondary" id="btn-cancel-restore-vol">取消</button>
-          <button type="submit" class="btn btn-danger">确认恢复</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- MODAL: SESSION AUTH TOKEN -->
-  <div class="modal-backdrop" id="auth-backdrop" hidden>
-    <div class="modal modal-sm">
-      <div class="drawer-head">
-        <h2>验证本地会话令牌</h2>
+      <div class="modal-body form-grid">
+        <code id="editComposePath" class="muted"></code>
+        <textarea id="editComposeContent" class="text-area code-area" rows="14"></textarea>
       </div>
-      <form id="auth-form" class="settings-form">
-        <div class="meta-tag" id="auth-token-hint">请输入本机令牌（位于 %LOCALAPPDATA%\wsl-docker-manager\session.token）。</div>
-        <label class="field">
-          <span>会话令牌</span>
-          <input type="password" class="input" id="auth-token-input" autocomplete="off" required />
-        </label>
-        <div class="modal-foot">
-          <button type="submit" class="btn btn-primary">验证并继续</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- MODAL: CONFIRM -->
-  <div class="modal-backdrop" id="confirm-backdrop" hidden>
-    <div class="modal modal-sm">
-      <div class="drawer-head"><h2 id="confirm-title">确认操作</h2></div>
-      <p class="confirm-msg" id="confirm-msg"></p>
       <div class="modal-foot">
-        <button type="button" class="btn btn-secondary" id="btn-confirm-cancel">取消</button>
-        <button type="button" class="btn btn-danger" id="btn-confirm-ok">确认</button>
+        <button class="btn btn-secondary" data-close="composeEditorModal" type="button">关闭</button>
+        <button id="saveComposeFileBtn" class="btn btn-primary" type="button">保存 YAML</button>
       </div>
     </div>
   </div>
 
-  <div class="toaster" id="toaster"></div>
+  <!-- Restore Volume Modal -->
+  <div id="restoreVolumeModal" class="modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="restoreVolumeTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="restoreVolumeTitle">恢复数据卷</h3>
+        <button class="modal-close" data-close="restoreVolumeModal" type="button">×</button>
+      </div>
+      <div class="modal-body form-grid">
+        <div class="muted">归档文件：<code id="restoreArchiveName"></code></div>
+        <label>目标数据卷名称（不存在则自动创建）
+          <input id="restoreTargetVolume" class="text-input" type="text" placeholder="例如 app_data_restored">
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-secondary" data-close="restoreVolumeModal" type="button">取消</button>
+        <button id="confirmRestoreVolumeBtn" class="btn btn-primary" type="button">开始恢复</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Stream Output / Logs Modal -->
+  <div id="streamModal" class="modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="streamModalTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3 id="streamModalTitle">任务输出</h3>
+        <button id="closeStreamModalBtn" class="modal-close" type="button">×</button>
+      </div>
+      <div class="modal-body">
+        <pre id="streamLogOutput" class="log-console"></pre>
+      </div>
+      <div class="modal-foot">
+        <button id="closeStreamModalBtn2" class="btn btn-secondary" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/app.js"></script>
 </body>
 </html>

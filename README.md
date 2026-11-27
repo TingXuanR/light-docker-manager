@@ -1,65 +1,34 @@
-# WSL Docker Manager
+# Docker Manager · macOS (Apple Silicon)
 
-一款专为 **Windows 10/11 + WSL 2 + 原生 Docker Engine** 打造的极轻量桌面管理控制台（单文件可执行程序，运行时约 `10–16 MB` 内存，零第三方依赖），可作为 Docker Desktop 的纯轻量替代方案。
+专为 **macOS Apple Silicon (M1/M2/M3/M4, `darwin/arm64`)** 设计的轻量级纯本地 Docker 控制台，零外部运行时依赖，直接通过本地 `docker` CLI 与已安装的 **OrbStack / Docker Desktop / Colima / Rancher Desktop** 协同工作。
 
-## 核心特性
+## 功能特性
 
-- **零额外虚拟化外壳**：直接接管你自己在 WSL 2 中安装的 Linux 发行版（Ubuntu、Debian、Arch 等）与原生 Docker Engine，不自带冗余桌面客户端或隐藏 VM。
-- **开箱即用、零硬编码**：
-  - 自动从 Windows 注册表读取全部 WSL 2 发行版、虚拟磁盘（优先 `ext4.vhdx`，自动回退扫描任意 `*.vhdx`）及所在盘符空间；
-  - 自动探测本机内存上限、逻辑核心数与 NVIDIA GPU（无独显机器自动隐藏 GPU 指标）；
-  - 全部特权操作通过 `wsl.exe -d <distro> -u root` 执行，**无需提前配置 Linux 免密 `sudo`**；
-  - 自动识别发行版默认用户名与 `$HOME` 目录，并在更新 `.wslconfig` 时原位保留注释与其他自定义配置项（如 `networkingMode=mirrored`）。
-- **环境自检与一键保活**：
-  - 内置脱离终端进程树的无窗后台保活，关闭所有终端和浏览器后容器依然持续运行；
-  - 一键休眠发行版并立刻归零 `vmmemWSL` 内存占用（通过原生 Win32 `NtQuerySystemInformation` 统计内存）；
-  - 自动检测 WSL 2、`systemd`、Docker CLI、`dockerd` 服务状态及 `docker` 用户组权限，缺项时给出可直接复制的修复命令。
-- **环境安装与国内加速**：
-  - 一键检测 WSL 2、发行版、`systemd`、Docker Engine 与用户组权限；支持动态读取在线发行版清单并指定安装目录（如 `D:\WSL\Ubuntu-24.04`）以节省 C 盘空间；
-  - 支持从阿里云源或官方源一键安装 Docker Engine + Compose 插件，支持配置阿里云 ACR 镜像加速器及切换 Ubuntu/Debian APT 为阿里云源。
-- **容器、Compose 与备份全链路**：
-  - 支持点击「`+ 运行容器`」直接创建并启动容器，提供启停/重启/删除、实时 SSE 日志流（关键字过滤）、一键弹出容器终端、HTTP 端口直达与代理端口一键复制；
-  - 支持多目录自动扫描 Docker Compose 项目、在线编辑与 `docker compose config` 校验 YAML（绝不读取或暴露 `.env` 敏感信息，扫描根目录外发现的外部项目以只读展示）、模板新建项目；
-  - 支持镜像在线拉取、筛选检索、安全清理悬空镜像与构建缓存，以及自定义本地目录的镜像 `.tar` / 数据卷 `.tar.gz` 备份与恢复（数据卷恢复采用独占文件锁句柄 + Go 原生二进制 Tar/Gzip 安全校验与尾部炸弹拦截，拒绝覆盖运行中容器占用卷及 `bind` 挂载卷）。
-- **本地安全隔离**：仅绑定本机回环地址（`127.0.0.1` / `localhost` / `[::1]`，交互模式默认端口被占用时自动降级为随机可用本地端口），强制校验 `Host`、`Origin`、`Sec-Fetch-Site`、全 `/api/*` 自定义头及 CSP 安全响应头；所有写操作接口（含流式变更接口）均要求 `POST`/`PUT`/`DELETE` + 自定义头 + JSON Body，防 CSRF 与路径穿越。
+- **多上下文切换**：一键切换本地 `docker context`（如 `orbstack`、`desktop-linux`、`colima`）。
+- **引擎诊断与拉起**：自动探测引擎版本、ARM64 架构、内存配额与磁盘剩余空间，支持一键启动本机 Docker 后端。
+- **容器全生命周期**：搜索筛选、启动/停止/重启/删除、实时 SSE 日志流、点击直达本地映射端口、拉起 `Terminal.app` 进入容器 Shell。
+- **Compose 编排**：扫描自定义根目录、创建模板项目（Nginx / Redis / PostgreSQL）、在线编辑 YAML 与流式 `Up / Down / Pull`。
+- **镜像加速配置**：安全读写 `~/.orbstack/config/docker.json` 与 `~/.docker/daemon.json` 中的 HTTPS `registry-mirrors`。
+- **备份与安全恢复**：导出镜像归档（`docker save | gzip`）与容器化安全导出/恢复数据卷（严格拦截符号链接、设备节点与路径穿越）。
 
-## 环境要求
+## 安全模型
 
-- Windows 10 (Build 19041+) 或 Windows 11
-- 若尚未安装 **WSL 2** 或 **Docker Engine**，可直接通过工具右上角「**环境与源**」向导一键安装与配置
+- **仅绑定本地回环**：监听地址强制限制在 `127.0.0.1` / `localhost`。
+- **零泄露令牌鉴权**：首次访问生成 256-bit 随机令牌并写入 `~/Library/Application Support/DockerManager/session.token`（权限 `0600`），通过 URL `#token=` 注入并配合 `X-Requested-With: docker-manager` 与 `SameSite=Strict` Cookie 防护跨站请求。
+- **严格 CSP**：禁用所有内联脚本与内联样式。
 
-## 快速开始
+## 本地构建
 
-1. 从 Releases 下载 `wsl-docker-manager-windows-amd64.exe`（或自行编译），放到任意非系统目录（例如 `D:\WSL\wsl-docker-manager\`）。
-2. 双击运行即可自动打开本地浏览器界面（默认 `http://127.0.0.1:19876`）。
-3. **便携优先配置**：默认在程序同级目录保存 `config.json` 与 `backup\`（例如 `D:\WSL\wsl-docker-manager\backup`），可在 **「设置 → 通用路径」** 中随时自定义备份目录（如 `D:\WSL\backup`）与多个 Compose 扫描目录（默认 `~/docker`）。
+在 macOS（Apple Silicon）上执行：
 
-### 命令行参数
-
-```text
-wsl-docker-manager.exe -addr 127.0.0.1:19876 -no-browser
+```bash
+chmod +x scripts/build-macos.sh
+./scripts/build-macos.sh
+open "dist/Docker Manager.app"
 ```
 
-- `-addr`：自定义本地监听地址（默认 `127.0.0.1:19876`；交互模式下若被占用将自动分配空闲端口，搭配 `-no-browser` 时若端口不可用则直接报错退出）
-- `-no-browser`：启动服务但不自动弹出浏览器
-
-## 从源码构建
-
-需要 **Go 1.24+**（可选 `windres` 用于嵌入 `.ico` 图标，可选 `Node.js` 用于 JS 语法校验）：
+在 Windows 上交叉编译与校验 `darwin/arm64` 产物：
 
 ```powershell
-.\scripts\build.ps1 -Version 1.0.0
+powershell -ExecutionPolicy Bypass -File .\scripts\build-darwin-arm64.ps1
 ```
-
-编译产物位于 `dist\wsl-docker-manager.exe`。
-
-## 常见问题
-
-- **Windows SmartScreen 提示“未知发布者”？**  
-  开源编译的可执行文件未购买商业 EV 代码签名证书，首次运行点击「更多信息」→「仍要运行」即可，也可使用本仓库源代码和 GitHub Actions 自行编译验证。
-- **为什么需要点一下「启动 <发行版>」后容器才保持运行？**  
-  WSL 2 在没有任何前台客户端或保活进程连接时会自动休眠。通过界面点击「启动」会派生一个完全脱离终端的静默保活进程；不需要使用时点击「休眠释放内存」即可将 `vmmemWSL` 归零。
-
-## 开源协议
-
-[MIT License](LICENSE)

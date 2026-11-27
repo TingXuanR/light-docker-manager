@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -12,313 +13,287 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 )
 
 const (
-	ExpectedXHRHeader = "wsl-docker-manager"
-	AuthCookieName    = "wsl_mgr_token"
+	// ExpectedXHRHeader is required on mutating API calls to defend against cross-site form/CORS requests.
+	ExpectedXHRHeader = "docker-manager"
+	// AuthCookieName carries the session token for browser GET requests such as EventSource streams.
+	AuthCookieName = "docker_mgr_token"
 )
 
 var (
-	reDistroName      = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,63}$`)
-	reContainerRef    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
-	reProjectName     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
-	reImageRef        = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,255}$`)
-	reVolumeName      = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
-	reBackupFile      = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,180}\.(tar|tar\.gz)$`)
-	reComposeRootPath = regexp.MustCompile(`^(~|/[a-zA-Z0-9._/@-]+)(/[a-zA-Z0-9._/@-]+)*$`)
-	reWinBackupDir    = regexp.MustCompile(`^[A-Za-z]:\\[^<>:"/|?*\x00-\x1f]*$`)
-	reAliyunMirrorID  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}$`)
-	reAliyunMirrorDNS = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}\.mirror\.aliyuncs\.com$`)
-	reMirrorHost      = regexp.MustCompile(`^[a-zA-Z0-9.-]+$`)
-	rePortSpec        = regexp.MustCompile(`^(?:(127\.0\.0\.1|0\.0\.0\.0|\[::1\]):)?(\d{1,5})(?:-(\d{1,5}))?:(\d{1,5})(?:-(\d{1,5}))?(?:/(tcp|udp))?$`)
-	reEnvKey          = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	reInstallDistroID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
-	reBindHostPath    = regexp.MustCompile(`^[a-zA-Z0-9/_.-]+$`)
+	contextNameRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	containerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	projectNameRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	imageRefRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$`)
+	volumeNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	archiveNameRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.(tar|tar\.gz|tgz)$`)
+	envKeyRe        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	restartPolicyRe = regexp.MustCompile(`^(no|always|unless-stopped|on-failure(:[0-9]{1,3})?)$`)
 )
 
-// IsValidInstallableDistro validates a WSL online distribution identifier
-// (e.g. Ubuntu-24.04, Ubuntu-26.04, FedoraLinux-45, archlinux, OracleLinux_9_5)
-// without restricting users to a static allowlist.
-func IsValidInstallableDistro(name string) bool {
-	return name == strings.TrimSpace(name) && !strings.Contains(name, "..") && reInstallDistroID.MatchString(name)
+// IsValidContextName validates a Docker CLI context name.
+func IsValidContextName(s string) bool {
+	return contextNameRe.MatchString(s)
 }
 
-// NormalizeAndValidateMirrorURL validates registry-mirror URLs and expands
-// Aliyun ACR mirror IDs (e.g. "abc12345" -> "https://abc12345.mirror.aliyuncs.com").
+// IsValidContainerRef validates a container name or ID.
+func IsValidContainerRef(s string) bool {
+	return containerNameRe.MatchString(s)
+}
+
+// IsValidProjectName validates a Compose project name.
+func IsValidProjectName(s string) bool {
+	return projectNameRe.MatchString(s)
+}
+
+// IsValidImageRef validates a container image reference.
+func IsValidImageRef(s string) bool {
+	if !imageRefRe.MatchString(s) {
+		return false
+	}
+	return !strings.Contains(s, "..")
+}
+
+// IsValidVolumeName validates a Docker volume name.
+func IsValidVolumeName(s string) bool {
+	return volumeNameRe.MatchString(s)
+}
+
+// IsValidArchiveName validates a backup filename without directory separators.
+func IsValidArchiveName(s string) bool {
+	if strings.ContainsAny(s, `/\`) || strings.Contains(s, "..") {
+		return false
+	}
+	return archiveNameRe.MatchString(s)
+}
+
+// IsValidEnvKey validates an environment variable key.
+func IsValidEnvKey(s string) bool {
+	return envKeyRe.MatchString(s)
+}
+
+// IsValidEnvValue checks that an environment variable value contains no NUL bytes or line breaks.
+func IsValidEnvValue(s string) bool {
+	return !strings.ContainsAny(s, "\x00\r\n") && len(s) <= 4096
+}
+
+// IsValidRestartPolicy validates a Docker container restart policy.
+func IsValidRestartPolicy(s string) bool {
+	return s == "" || restartPolicyRe.MatchString(s)
+}
+
+// NormalizeAndValidateMirrorURL ensures a registry mirror URL is a clean HTTPS origin (or loopback HTTP).
 func NormalizeAndValidateMirrorURL(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	s = strings.TrimRight(s, "/")
-	if s == "" {
-		return "", errors.New("镜像加速地址不能为空")
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 256 || strings.ContainsAny(trimmed, "\x00\r\n\t ") {
+		return "", errors.New("镜像地址格式无效")
 	}
-	if len(s) > 255 {
-		return "", errors.New("镜像加速地址过长")
-	}
-	for _, r := range s {
-		if r <= 0x20 || r == 0x7f || strings.ContainsRune("'\"`;$|&<>\\", r) {
-			return "", errors.New("镜像加速地址包含非法字符")
-		}
-	}
-	lower := strings.ToLower(s)
-	if reAliyunMirrorID.MatchString(lower) {
-		return "https://" + lower + ".mirror.aliyuncs.com", nil
-	}
-	if reAliyunMirrorDNS.MatchString(lower) {
-		return "https://" + lower, nil
-	}
-	u, err := url.Parse(s)
+	u, err := url.Parse(trimmed)
 	if err != nil {
-		return "", errors.New("无效的镜像加速 URL")
+		return "", errors.New("镜像地址解析失败")
 	}
-	if u.Scheme != "https" && u.Scheme != "http" {
-		return "", errors.New("镜像加速地址仅支持 https:// 或 http://")
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("镜像地址不得包含凭据、查询参数或锚点")
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Host == "" {
-		return "", errors.New("镜像加速 URL 不允许包含用户名、查询参数或片段")
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", errors.New("镜像地址缺少主机名")
 	}
-	if strings.HasSuffix(u.Host, ":") {
-		return "", errors.New("镜像加速 URL 端口不能为空")
-	}
-	if portStr := u.Port(); portStr != "" {
-		pn, err := strconv.Atoi(portStr)
-		if err != nil || pn < 1 || pn > 65535 {
-			return "", errors.New("镜像加速 URL 端口必须在 1-65535 之间")
+	if scheme != "https" {
+		if !(scheme == "http" && (host == "127.0.0.1" || host == "localhost")) {
+			return "", errors.New("仅允许 HTTPS 协议的镜像源")
 		}
 	}
-	host := u.Hostname()
-	if host == "" || strings.Contains(host, "..") {
-		return "", errors.New("镜像加速 URL 主机名无效")
+	if u.Path != "" && u.Path != "/" {
+		return "", errors.New("镜像源仅支持协议与域名根地址")
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
-			return "", errors.New("镜像加速 URL 不允许使用未指定、链路本地或组播 IP 地址")
+	if p := u.Port(); p != "" {
+		port, err := strconv.Atoi(p)
+		if err != nil || port < 1 || port > 65535 {
+			return "", errors.New("镜像源端口无效")
 		}
-	} else if !reMirrorHost.MatchString(host) {
-		return "", errors.New("镜像加速 URL 主机名无效")
 	}
-	if u.Path == "/" {
-		u.Path = ""
-	}
-	return strings.TrimRight(u.String(), "/"), nil
+	out := scheme + "://" + strings.ToLower(u.Host)
+	return out, nil
 }
 
-func IsValidPortMapping(spec string) bool {
-	spec = strings.TrimSpace(spec)
-	if spec == "" || len(spec) > 96 || strings.HasPrefix(spec, "-") {
+// IsValidPortMapping validates "hostPort:containerPort[/tcp|udp]" or "127.0.0.1:hostPort:containerPort[/tcp|udp]".
+func IsValidPortMapping(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > 64 || strings.ContainsAny(s, " \t\r\n") {
 		return false
 	}
-	m := rePortSpec.FindStringSubmatch(spec)
-	if len(m) != 7 {
-		return false
-	}
-	parsePort := func(s string) (int, bool) {
-		n, err := strconv.Atoi(s)
-		return n, err == nil && n >= 1 && n <= 65535
-	}
-	h1, ok := parsePort(m[2])
-	if !ok {
-		return false
-	}
-	if m[3] != "" {
-		h2, ok := parsePort(m[3])
-		if !ok || h2 < h1 {
+	proto := ""
+	if idx := strings.LastIndex(s, "/"); idx != -1 {
+		proto = strings.ToLower(s[idx+1:])
+		if proto != "tcp" && proto != "udp" {
 			return false
 		}
+		s = s[:idx]
 	}
-	c1, ok := parsePort(m[4])
-	if !ok {
-		return false
-	}
-	if m[5] != "" {
-		c2, ok := parsePort(m[5])
-		if !ok || c2 < c1 {
+	parts := strings.Split(s, ":")
+	switch len(parts) {
+	case 2:
+		return validPortNum(parts[0]) && validPortNum(parts[1])
+	case 3:
+		if parts[0] != "127.0.0.1" && parts[0] != "0.0.0.0" {
 			return false
 		}
+		return validPortNum(parts[1]) && validPortNum(parts[2])
+	default:
+		return false
 	}
-	return true
 }
 
-func IsValidVolumeMount(spec, linuxHome string) bool {
-	spec = strings.TrimSpace(spec)
-	if spec == "" || len(spec) > 512 || strings.HasPrefix(spec, "-") || strings.ContainsAny(spec, "\x00\r\n") {
+func validPortNum(s string) bool {
+	n, err := strconv.Atoi(s)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+// IsValidVolumeMount validates a user-specified container volume binding, rejecting Docker socket
+// exposure and critical macOS/Unix system or credential directories.
+func IsValidVolumeMount(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > 512 || strings.ContainsAny(s, "\x00\r\n") {
 		return false
 	}
-	parts := strings.Split(spec, ":")
+	parts := strings.Split(s, ":")
 	if len(parts) < 2 || len(parts) > 3 {
 		return false
 	}
-	src, dst := parts[0], parts[1]
-	if len(parts) == 3 && parts[2] != "ro" && parts[2] != "rw" {
-		return false
-	}
-	if dst == "" || !strings.HasPrefix(dst, "/") || strings.Contains(dst, "..") {
-		return false
-	}
-	cleanDst := path.Clean(dst)
-	if cleanDst != dst || cleanDst == "/" {
-		return false
-	}
-	for _, blocked := range []string{"/proc", "/sys", "/dev", "/var/run/docker.sock", "/run/docker.sock"} {
-		if cleanDst == blocked || strings.HasPrefix(cleanDst, blocked+"/") {
+	if len(parts) == 3 {
+		mode := strings.ToLower(parts[2])
+		if mode != "ro" && mode != "rw" {
 			return false
 		}
 	}
-	if src == "" || strings.HasPrefix(src, "-") || strings.Contains(src, "..") {
+	src := strings.TrimSpace(parts[0])
+	dst := strings.TrimSpace(parts[1])
+	if src == "" || dst == "" || !strings.HasPrefix(dst, "/") {
 		return false
 	}
-	if IsValidVolumeName(src) {
-		return true
-	}
-	homeClean := path.Clean(strings.TrimSpace(linuxHome))
-	if !strings.HasPrefix(homeClean, "/") || homeClean == "/" || homeClean == "/root" {
+	if hasDotDotSegment(dst) || hasDotDotSegment(src) {
 		return false
 	}
-	expanded := src
-	if expanded == "~" {
+
+	lowerSrc := strings.ToLower(src)
+	lowerDst := strings.ToLower(dst)
+	if strings.Contains(lowerSrc, "docker.sock") || strings.Contains(lowerDst, "docker.sock") {
 		return false
 	}
-	if strings.HasPrefix(expanded, "~/") {
-		expanded = homeClean + "/" + strings.TrimPrefix(expanded, "~/")
+
+	// Named volume source
+	if !strings.HasPrefix(src, "/") && !strings.HasPrefix(src, "~/") {
+		return volumeNameRe.MatchString(src)
 	}
-	if !strings.HasPrefix(expanded, "/") || !reBindHostPath.MatchString(expanded) {
+
+	resolvedSrc := expandTildeForValidation(src)
+	if resolvedSrc == "" || isSensitiveHostPath(resolvedSrc) {
 		return false
 	}
-	srcClean := path.Clean(expanded)
-	if srcClean != expanded || !strings.HasPrefix(srcClean, homeClean+"/") {
-		return false
-	}
-	rel := strings.TrimPrefix(srcClean, homeClean+"/")
-	for _, seg := range strings.Split(rel, "/") {
-		// Block dot-prefixed segments (~/.ssh, ~/.docker, ~/.aws, ~/.bashrc, etc.).
-		if seg == "" || strings.HasPrefix(seg, ".") {
-			return false
+	return !symlinkResolvesToSensitive(resolvedSrc)
+}
+
+func expandTildeForValidation(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "~" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.ToSlash(filepath.Clean(home))
 		}
+		return ""
 	}
-	return true
-}
-
-// ValidateWSLInstallDir ensures a custom WSL `--location` path is a valid local
-// subfolder and refuses to overwrite an existing non-empty directory or symlink.
-func ValidateWSLInstallDir(raw string) (string, error) {
-	clean := strings.TrimSpace(raw)
-	if clean == "" {
-		return "", nil
-	}
-	if strings.ContainsAny(clean, "'\"\x00\r\n") || !IsValidBackupDir(clean) {
-		return "", errors.New(`安装目录必须是有效的本地文件夹路径（例如 D:\WSL\Ubuntu-24.04），且不能为盘符根目录或系统目录`)
-	}
-	clean = filepath.Clean(clean)
-	fi, err := os.Lstat(clean)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return clean, nil
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return path.Clean(filepath.ToSlash(home) + "/" + p[2:])
 		}
-		return "", fmt.Errorf("无法检查目标安装目录: %w", err)
+		return ""
 	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return "", errors.New("目标安装路径不能是文件或符号链接，请指定一个新的空子文件夹")
-	}
-	entries, err := os.ReadDir(clean)
-	if err != nil {
-		return "", fmt.Errorf("无法读取目标安装目录: %w", err)
-	}
-	if len(entries) > 0 {
-		return "", errors.New(`目标安装目录非空，请指定一个全新的空子文件夹（例如 D:\WSL\Ubuntu-24.04）`)
-	}
-	return clean, nil
+	return path.Clean(strings.ReplaceAll(p, `\`, `/`))
 }
 
-func IsValidEnvAssignment(line string) bool {
-	if line == "" || len(line) > 4096 || strings.ContainsAny(line, "\x00\r\n") {
-		return false
-	}
-	k, _, ok := strings.Cut(line, "=")
-	return ok && reEnvKey.MatchString(k)
-}
-
-func IsValidDistroName(s string) bool {
-	return s == strings.TrimSpace(s) && !strings.Contains(s, "..") && !strings.Contains(s, "  ") && reDistroName.MatchString(s)
-}
-func IsValidContainerRef(s string) bool { return reContainerRef.MatchString(s) }
-func IsValidProjectName(s string) bool  { return reProjectName.MatchString(s) && !strings.Contains(s, "..") }
-func IsValidImageRef(s string) bool     { return reImageRef.MatchString(s) && !strings.Contains(s, "..") }
-func IsValidVolumeName(s string) bool   { return reVolumeName.MatchString(s) }
-func IsValidBackupFile(s string) bool   { return reBackupFile.MatchString(s) && !strings.Contains(s, "..") }
-
-func IsValidComposeRootPath(s string) bool {
-	s = strings.TrimSpace(s)
-	if len(s) == 0 || len(s) > 256 || strings.Contains(s, "..") {
-		return false
-	}
-	return reComposeRootPath.MatchString(s)
-}
-
-func equalOrSubpath(target, parent string) bool {
-	if parent == "" {
-		return false
-	}
-	t := strings.TrimRight(filepath.Clean(target), `\`)
-	p := strings.TrimRight(filepath.Clean(parent), `\`)
-	if strings.EqualFold(t, p) {
-		return true
-	}
-	return len(t) > len(p) && strings.EqualFold(t[:len(p)], p) && t[len(p)] == '\\'
-}
-
-func isBlockedWinBackupPath(clean string) bool {
-	if len(clean) <= 3 || filepath.Dir(clean) == clean {
-		return true
-	}
-	blockedDirs := []string{
-		`C:\Windows`,
-		`C:\Program Files`,
-		`C:\Program Files (x86)`,
-		`C:\ProgramData`,
-	}
-	if sr := os.Getenv("SystemRoot"); sr != "" {
-		blockedDirs = append(blockedDirs, sr)
-	}
-	for _, b := range blockedDirs {
-		if equalOrSubpath(clean, b) {
-			return true
-		}
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if strings.EqualFold(strings.TrimRight(clean, `\`), strings.TrimRight(filepath.Clean(home), `\`)) {
+func hasDotDotSegment(p string) bool {
+	norm := strings.ReplaceAll(p, `\`, `/`)
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
 			return true
 		}
 	}
 	return false
 }
 
-func IsValidBackupDir(s string) bool {
-	s = strings.TrimSpace(s)
-	if len(s) < 3 || len(s) > 260 || strings.Contains(s, "..") {
+func isSensitiveHostPath(cleanPOSIX string) bool {
+	cleanPOSIX = path.Clean(strings.ReplaceAll(cleanPOSIX, `\`, `/`))
+	lower := strings.ToLower(cleanPOSIX)
+
+	if lower == "/" {
+		return true
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		homeClean := strings.ToLower(path.Clean(filepath.ToSlash(home)))
+		if lower == homeClean {
+			return true
+		}
+	}
+
+	forbiddenPrefixes := []string{
+		"/system",
+		"/library",
+		"/applications",
+		"/bin",
+		"/sbin",
+		"/usr",
+		"/etc",
+		"/private/etc",
+		"/var/root",
+		"/var/db",
+		"/var/run",
+		"/private/var/root",
+		"/private/var/db",
+		"/private/var/run",
+		"/opt/homebrew",
+		"/cores",
+		"/dev",
+	}
+	for _, pref := range forbiddenPrefixes {
+		if lower == pref || strings.HasPrefix(lower, pref+"/") {
+			return true
+		}
+	}
+
+	sensitiveLeafSegments := []string{"/.ssh", "/.gnupg", "/.aws", "/.kube", "/library/keychains"}
+	for _, seg := range sensitiveLeafSegments {
+		if strings.HasSuffix(lower, seg) || strings.Contains(lower, seg+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func symlinkResolvesToSensitive(p string) bool {
+	if runtime.GOOS == "windows" {
 		return false
 	}
-	if !reWinBackupDir.MatchString(s) {
-		return false
-	}
-	clean := filepath.Clean(s)
-	if isBlockedWinBackupPath(clean) {
-		return false
-	}
-	// Resolve any existing symlink/junction ancestor to prevent bypassing blocked directories via reparse points.
-	cur := clean
-	var relParts []string
-	for {
-		if _, err := os.Lstat(cur); err == nil {
-			if realCur, err := filepath.EvalSymlinks(cur); err == nil && realCur != "" {
-				realCur = strings.TrimPrefix(realCur, `\\?\`)
-				for i := len(relParts) - 1; i >= 0; i-- {
-					realCur = filepath.Join(realCur, relParts[i])
+	cur := filepath.Clean(p)
+	for cur != "/" && cur != "." {
+		if fi, err := os.Lstat(cur); err == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				resolved, err := filepath.EvalSymlinks(cur)
+				if err != nil {
+					return true
 				}
-				realClean := filepath.Clean(realCur)
-				if !reWinBackupDir.MatchString(realClean) || isBlockedWinBackupPath(realClean) {
-					return false
+				if isSensitiveHostPath(filepath.ToSlash(resolved)) {
+					return true
+				}
+			}
+			if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+				if isSensitiveHostPath(filepath.ToSlash(resolved)) {
+					return true
 				}
 			}
 			break
@@ -327,121 +302,115 @@ func IsValidBackupDir(s string) bool {
 		if parent == cur {
 			break
 		}
-		relParts = append(relParts, filepath.Base(cur))
 		cur = parent
 	}
-	return true
+	return false
 }
 
-// IsLoopbackListenAddr validates that addr is an explicit loopback host:port
-// binding (127.0.0.1, localhost, ::1, or any 127.0.0.0/8 loopback IP).
-func IsLoopbackListenAddr(addr string) (host, port string, ok bool) {
-	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
-	if err != nil || host == "" || port == "" {
-		return "", "", false
-	}
-	pn, err := strconv.Atoi(port)
-	if err != nil || pn < 1 || pn > 65535 {
-		return "", "", false
-	}
-	if strings.EqualFold(host, "localhost") {
-		return host, port, true
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return "", "", false
-	}
-	return host, port, true
-}
-
-func isAllowedLoopbackHost(hostPort, expectedPort string) bool {
-	h, p, ok := IsLoopbackListenAddr(hostPort)
-	return ok && h != "" && p == expectedPort
-}
-
-func isAllowedLoopbackOrigin(origin, expectedPort string) bool {
-	u, err := url.Parse(origin)
-	if err != nil || u.Scheme != "http" || u.User != nil {
+// IsValidBackupDir validates a host directory suitable for storing image/volume archives on macOS.
+func IsValidBackupDir(dir string) bool {
+	dir = strings.TrimSpace(dir)
+	if dir == "" || len(dir) > 400 || strings.ContainsAny(dir, "\x00\r\n") {
 		return false
 	}
-	return isAllowedLoopbackHost(u.Host, expectedPort)
-}
-
-const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
-
-func VerifyTokenConstantTime(provided, expected string) bool {
-	if provided == "" || expected == "" || len(provided) != len(expected) {
+	if hasDotDotSegment(dir) {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
-}
 
-func ExtractRequestToken(r *http.Request) string {
-	if tok := strings.TrimSpace(r.Header.Get("X-Auth-Token")); tok != "" {
-		return tok
-	}
-	if auth := strings.TrimSpace(r.Header.Get("Authorization")); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
-		if tok := strings.TrimSpace(auth[7:]); tok != "" {
-			return tok
+	// Cross-platform host test compatibility when running `go test -race` on Windows dev machines.
+	if runtime.GOOS == "windows" && len(dir) >= 3 && dir[1] == ':' && (dir[2] == '\\' || dir[2] == '/') {
+		if strings.HasPrefix(dir, `\\`) {
+			return false
 		}
+		cleaned := filepath.Clean(dir)
+		vol := filepath.VolumeName(cleaned)
+		if cleaned == vol+`\` || cleaned == vol {
+			return false
+		}
+		lower := strings.ToLower(cleaned)
+		for _, bad := range []string{`c:\windows`, `c:\program files`, `c:\program files (x86)`, `c:\programdata`} {
+			if lower == bad || strings.HasPrefix(lower, bad+`\`) {
+				return false
+			}
+		}
+		return filepath.IsAbs(cleaned)
 	}
-	if c, err := r.Cookie(AuthCookieName); err == nil && c != nil {
-		return strings.TrimSpace(c.Value)
+
+	expanded := expandTildeForValidation(dir)
+	if expanded == "" || !strings.HasPrefix(expanded, "/") {
+		return false
 	}
-	return ""
+	if isSensitiveHostPath(expanded) {
+		return false
+	}
+	return !symlinkResolvesToSensitive(expanded)
 }
 
-// Middleware enforces strict localhost Host/Origin/CSRF checks and CSP headers.
-func Middleware(listenAddr string, next http.Handler) http.Handler {
-	return MiddlewareWithToken(listenAddr, "", next)
+// IsValidComposeRoot validates a user-configured host directory where Compose projects reside.
+func IsValidComposeRoot(dir string) bool {
+	return IsValidBackupDir(dir)
 }
 
-// MiddlewareWithToken enforces localhost checks, optional per-user session token auth,
-// CSRF custom headers, and hardened browser security headers.
-func MiddlewareWithToken(listenAddr, authToken string, next http.Handler) http.Handler {
-	_, port, err := net.SplitHostPort(listenAddr)
+// IsLoopbackListenAddr validates that listenAddr binds strictly to loopback on a valid TCP port.
+func IsLoopbackListenAddr(addr string) (string, int, bool) {
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
 	if err != nil {
-		_, port, _ = strings.Cut(listenAddr, ":")
+		return "", 0, false
 	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, false
+	}
+	switch strings.ToLower(host) {
+	case "127.0.0.1", "::1", "localhost":
+		return host, port, true
+	default:
+		ip := net.ParseIP(host)
+		if ip != nil && ip.IsLoopback() {
+			return host, port, true
+		}
+		return "", 0, false
+	}
+}
 
+// MiddlewareWithToken wraps the HTTP handler with strict loopback Host checking, CSP headers,
+// CSRF defense, and session token verification.
+func MiddlewareWithToken(token string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-		w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
-
-		if !isAllowedLoopbackHost(r.Host, port) {
-			WriteError(w, http.StatusForbidden, "forbidden host header")
+		if !isLoopbackHostHeader(r.Host) {
+			WriteError(w, http.StatusForbidden, "forbidden host")
 			return
 		}
 
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
-				WriteError(w, http.StatusForbidden, "forbidden cross-site request")
-				return
-			}
-			if r.URL.Path != "/api/health" && r.Header.Get("X-Requested-With") != ExpectedXHRHeader {
-				WriteError(w, http.StatusForbidden, "missing or invalid X-Requested-With header")
-				return
-			}
-			if authToken != "" && r.URL.Path != "/api/health" && r.URL.Path != "/api/auth/session" {
-				if !VerifyTokenConstantTime(ExtractRequestToken(r), authToken) {
-					WriteError(w, http.StatusUnauthorized, "unauthorized: missing or invalid session token")
+			w.Header().Set("Cache-Control", "no-store")
+			if r.URL.Path != "/api/health" {
+				if origin := r.Header.Get("Origin"); origin != "" && !isLoopbackOrigin(origin) {
+					WriteError(w, http.StatusForbidden, "forbidden origin")
 					return
 				}
-			}
-		}
+				if ref := r.Header.Get("Referer"); ref != "" && !isLoopbackOrigin(ref) {
+					WriteError(w, http.StatusForbidden, "forbidden referer")
+					return
+				}
 
-		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete {
-			if r.Header.Get("X-Requested-With") != ExpectedXHRHeader {
-				WriteError(w, http.StatusForbidden, "missing or invalid X-Requested-With header")
-				return
-			}
-			if origin := r.Header.Get("Origin"); origin != "" && !isAllowedLoopbackOrigin(origin, port) {
-				WriteError(w, http.StatusForbidden, "forbidden origin")
-				return
+				if !hasValidToken(r, token) {
+					WriteError(w, http.StatusUnauthorized, "unauthorized")
+					return
+				}
+
+				if isMutatingMethod(r.Method) {
+					if r.Header.Get("X-Requested-With") != ExpectedXHRHeader {
+						WriteError(w, http.StatusForbidden, "missing required header")
+						return
+					}
+				}
 			}
 		}
 
@@ -449,20 +418,99 @@ func MiddlewareWithToken(listenAddr, authToken string, next http.Handler) http.H
 	})
 }
 
-func WriteJSON(w http.ResponseWriter, status int, data any) {
-	if w.Header().Get("Cache-Control") == "" {
-		w.Header().Set("Cache-Control", "no-store")
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
 	}
+}
+
+func hasValidToken(r *http.Request, expected string) bool {
+	if expected == "" {
+		return false
+	}
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(auth, "Bearer ") {
+		got := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+		if subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1 {
+			return true
+		}
+	}
+	if hdr := strings.TrimSpace(r.Header.Get("X-Session-Token")); hdr != "" {
+		if subtle.ConstantTimeCompare([]byte(hdr), []byte(expected)) == 1 {
+			return true
+		}
+	}
+	// Browser EventSource cannot attach custom headers; allow HttpOnly SameSite=Strict cookie on GET streams.
+	if r.Method == http.MethodGet {
+		if c, err := r.Cookie(AuthCookieName); err == nil {
+			if subtle.ConstantTimeCompare([]byte(c.Value), []byte(expected)) == 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isLoopbackHostHeader(hostHdr string) bool {
+	hostHdr = strings.TrimSpace(hostHdr)
+	if hostHdr == "" {
+		return false
+	}
+	host := hostHdr
+	if h, _, err := net.SplitHostPort(hostHdr); err == nil {
+		host = h
+	} else if strings.HasPrefix(hostHdr, "[") && strings.HasSuffix(hostHdr, "]") {
+		host = strings.TrimSuffix(strings.TrimPrefix(hostHdr, "["), "]")
+	}
+	switch strings.ToLower(host) {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLoopbackOrigin(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	return isLoopbackHostHeader(u.Host)
+}
+
+// WriteJSON writes a JSON response with status code.
+func WriteJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(data)
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
+// WriteError writes a structured JSON error message.
 func WriteError(w http.ResponseWriter, status int, msg string) {
-	WriteJSON(w, status, map[string]string{"error": msg})
+	WriteJSON(w, status, map[string]any{
+		"ok":    false,
+		"error": msg,
+	})
 }
 
-func DecodeJSON(r *http.Request, dst any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 2*1024*1024))
-	return dec.Decode(dst)
+// DecodeJSON decodes a size-limited, strict single-object JSON body.
+func DecodeJSON(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("JSON 请求体无效: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("请求体只能包含单个 JSON 对象")
+	}
+	return nil
 }
