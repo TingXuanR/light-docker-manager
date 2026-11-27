@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"docker-manager/internal/config"
-	"docker-manager/internal/host"
 	"docker-manager/internal/security"
 	"docker-manager/internal/server"
 	"encoding/json"
@@ -105,12 +104,6 @@ func main() {
 		return
 	}
 
-	// Best-effort context discovery before binding listener
-	if cfg.DockerContext == "" {
-		ctxs := host.ListContextsCached(context.Background(), false)
-		cfg.DockerContext = host.ResolveActiveContext(ctxs, "")
-	}
-
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
@@ -130,6 +123,8 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+		BaseContext:       func(_ net.Listener) context.Context { return ctx },
 	}
 
 	go func() {

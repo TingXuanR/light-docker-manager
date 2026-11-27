@@ -167,8 +167,9 @@ func SaveRegistryMirrors(ctx context.Context, dockerCtx string, rawMirrors []str
 	if err != nil {
 		return "", err
 	}
-	ov := host.GetOverviewWithOptions(ctx, dockerCtx, "", false)
-	primary, targets := resolveDaemonConfigPaths(ov.SelectedContext)
+	ctxs := host.ListContextsCached(ctx, false)
+	activeCtx := host.ResolveActiveContext(ctxs, dockerCtx)
+	primary, targets := resolveDaemonConfigPaths(activeCtx)
 	if len(targets) == 0 {
 		return "", errors.New("无法定位用户配置目录")
 	}

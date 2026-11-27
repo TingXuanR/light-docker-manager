@@ -107,8 +107,9 @@ func ResolveConfigPath() (string, error) {
 func DefaultAppConfig() AppConfig {
 	backupDir := ExpandPath("~/Documents/DockerBackups")
 	if !security.IsValidBackupDir(backupDir) {
-		if stateDir, err := security.RuntimeStateDir(); err == nil {
-			backupDir = filepath.Join(stateDir, "backups")
+		backupDir = ExpandPath("~/DockerBackups")
+		if !security.IsValidBackupDir(backupDir) {
+			backupDir = filepath.Join(os.TempDir(), "DockerBackups")
 		}
 	}
 

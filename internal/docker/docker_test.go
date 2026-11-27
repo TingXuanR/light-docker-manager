@@ -3,6 +3,8 @@ package docker
 import (
 	"bytes"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -87,5 +89,32 @@ func TestReadStreamLines(t *testing.T) {
 	}
 	if len(lines) != 3 || lines[0] != "a" || lines[1] != "b" || lines[2] != "c" {
 		t.Fatalf("unexpected lines: %+v", lines)
+	}
+}
+
+func TestReadComposeFileRejectsSymlinkAndOutsideRoot(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "projects")
+	outside := filepath.Join(base, "secret.yml")
+	if err := os.MkdirAll(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outside, []byte("services:\n  x:\n    image: alpine\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ReadComposeFile([]string{root}, outside); err == nil {
+		t.Fatal("expected outside compose file path to be rejected")
+	}
+
+	linkPath := filepath.Join(root, "docker-compose.yml")
+	if err := os.Symlink(outside, linkPath); err != nil {
+		t.Skipf("symlink creation unavailable in test environment: %v", err)
+	}
+	if _, err := ReadComposeFile([]string{root}, linkPath); err == nil {
+		t.Fatal("expected symlink compose file to be rejected on read")
+	}
+	if err := SaveComposeFile([]string{root}, linkPath, "services: {}"); err == nil {
+		t.Fatal("expected symlink compose file to be rejected on save")
 	}
 }

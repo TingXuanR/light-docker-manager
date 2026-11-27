@@ -196,9 +196,9 @@ func ContainerAction(ctx context.Context, dockerCtx, containerRef, action string
 	var args []string
 	switch action {
 	case "start", "stop", "restart":
-		args = []string{action, containerRef}
+		args = []string{action, "--", containerRef}
 	case "rm":
-		args = []string{"rm", "-f", containerRef}
+		args = []string{"rm", "-f", "--", containerRef}
 	default:
 		return errors.New("不支持的容器操作")
 	}
@@ -388,6 +388,9 @@ func scanComposeFilesInRoots(roots []string) []string {
 			if rel != "." {
 				depth = len(strings.Split(filepath.ToSlash(rel), "/"))
 			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
 			if d.IsDir() {
 				base := d.Name()
 				if strings.HasPrefix(base, ".") || base == "node_modules" || base == "vendor" || depth > 2 {
@@ -441,20 +444,39 @@ func ListComposeProjects(ctx context.Context, dockerCtx string, roots []string) 
 	return projects, nil
 }
 
+func isAllowedComposeFilename(base string) bool {
+	switch base {
+	case "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml":
+		return true
+	default:
+		return false
+	}
+}
+
 func isPathWithinRoots(roots []string, targetFile string) (string, error) {
 	cleanTarget := filepath.Clean(config.ExpandPath(targetFile))
 	if cleanTarget == "" || !filepath.IsAbs(cleanTarget) {
 		return "", errors.New("文件路径必须是绝对路径")
 	}
 	base := filepath.Base(cleanTarget)
-	switch base {
-	case "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml":
-	default:
+	if !isAllowedComposeFilename(base) {
 		return "", errors.New("仅允许读写 compose.yaml / docker-compose.yml 文件")
 	}
 
 	resolvedTarget := cleanTarget
-	if eval, err := filepath.EvalSymlinks(filepath.Dir(cleanTarget)); err == nil {
+	if fi, err := os.Lstat(cleanTarget); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("拒绝读写符号链接 Compose 文件")
+		}
+		evalFile, evalErr := filepath.EvalSymlinks(cleanTarget)
+		if evalErr != nil {
+			return "", errors.New("无法解析 Compose 文件真实路径")
+		}
+		if !isAllowedComposeFilename(filepath.Base(evalFile)) {
+			return "", errors.New("仅允许读写 compose.yaml / docker-compose.yml 文件")
+		}
+		resolvedTarget = evalFile
+	} else if eval, dirErr := filepath.EvalSymlinks(filepath.Dir(cleanTarget)); dirErr == nil {
 		resolvedTarget = filepath.Join(eval, base)
 	}
 
@@ -562,13 +584,34 @@ func StreamComposeAction(ctx context.Context, w http.ResponseWriter, flusher htt
 		return
 	}
 
+	if strings.TrimSpace(workDir) == "" && !security.IsValidProjectName(projectName) {
+		writeSSEFrame(w, flusher, "error", "缺少有效的 Compose 工作目录或项目名称")
+		return
+	}
+
 	cmd := host.NewDockerCmd(ctx, dockerCtx, args...)
 	if strings.TrimSpace(workDir) != "" {
 		cleanDir := filepath.Clean(config.ExpandPath(workDir))
+		fi, statErr := os.Stat(cleanDir)
+		if statErr != nil || !fi.IsDir() {
+			writeSSEFrame(w, flusher, "error", "Compose 工作目录不存在或不是文件夹")
+			return
+		}
+		resolvedDir, evalErr := filepath.EvalSymlinks(cleanDir)
+		if evalErr != nil {
+			writeSSEFrame(w, flusher, "error", "无法解析 Compose 工作目录")
+			return
+		}
 		allowed := false
 		for _, r := range roots {
 			cr := filepath.Clean(config.ExpandPath(r))
-			rel, err := filepath.Rel(cr, cleanDir)
+			if cr == "" {
+				continue
+			}
+			if evalRoot, err := filepath.EvalSymlinks(cr); err == nil {
+				cr = evalRoot
+			}
+			rel, err := filepath.Rel(cr, resolvedDir)
 			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 				allowed = true
 				break
@@ -578,7 +621,7 @@ func StreamComposeAction(ctx context.Context, w http.ResponseWriter, flusher htt
 			writeSSEFrame(w, flusher, "error", "Compose 工作目录未授权")
 			return
 		}
-		cmd.Dir = cleanDir
+		cmd.Dir = resolvedDir
 	}
 	StreamCommandSSE(ctx, w, flusher, cmd)
 	host.InvalidateCaches()
@@ -630,7 +673,7 @@ func StreamPullImage(ctx context.Context, w http.ResponseWriter, flusher http.Fl
 		writeSSEFrame(w, flusher, "error", "镜像名称格式无效")
 		return
 	}
-	cmd := host.NewDockerCmd(ctx, dockerCtx, "pull", imageRef)
+	cmd := host.NewDockerCmd(ctx, dockerCtx, "pull", "--", imageRef)
 	StreamCommandSSE(ctx, w, flusher, cmd)
 	host.InvalidateCaches()
 }
@@ -644,7 +687,7 @@ func RemoveImage(ctx context.Context, dockerCtx, imageRef string, force bool) er
 	if force {
 		args = append(args, "-f")
 	}
-	args = append(args, imageRef)
+	args = append(args, "--", imageRef)
 	_, err := host.RunDocker(ctx, dockerCtx, 20*time.Second, args...)
 	host.InvalidateCaches()
 	return err
@@ -679,18 +722,31 @@ func parseVolumeDFJSON(raw string) map[string]struct {
 	return res
 }
 
-// ListVolumes lists all Docker volumes enriched with size/links where available.
+// ListVolumes lists all Docker volumes enriched with size/links where available (probed concurrently).
 func ListVolumes(ctx context.Context, dockerCtx string) ([]VolumeInfo, error) {
-	out, err := host.RunDocker(ctx, dockerCtx, 8*time.Second, "volume", "ls", "--format", "json")
+	var (
+		out   string
+		err   error
+		dfMap = make(map[string]struct {
+			Size  string
+			Links int
+		})
+		wg sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		out, err = host.RunDocker(ctx, dockerCtx, 8*time.Second, "volume", "ls", "--format", "json")
+	}()
+	go func() {
+		defer wg.Done()
+		if dfOut, dfErr := host.RunDocker(ctx, dockerCtx, 4*time.Second, "system", "df", "-v", "--format", "json"); dfErr == nil {
+			dfMap = parseVolumeDFJSON(dfOut)
+		}
+	}()
+	wg.Wait()
 	if err != nil {
 		return nil, err
-	}
-	dfMap := make(map[string]struct {
-		Size  string
-		Links int
-	})
-	if dfOut, dfErr := host.RunDocker(ctx, dockerCtx, 8*time.Second, "system", "df", "-v", "--format", "json"); dfErr == nil {
-		dfMap = parseVolumeDFJSON(dfOut)
 	}
 	type rawRow struct {
 		Name       string `json:"Name"`
@@ -749,7 +805,7 @@ func RemoveVolume(ctx context.Context, dockerCtx, volumeName string) error {
 	if used, err := ActiveContainersUsingVolume(ctx, dockerCtx, volumeName); err == nil && len(used) > 0 {
 		return fmt.Errorf("数据卷正被容器引用: %s", strings.Join(used, ", "))
 	}
-	_, err := host.RunDocker(ctx, dockerCtx, 15*time.Second, "volume", "rm", volumeName)
+	_, err := host.RunDocker(ctx, dockerCtx, 15*time.Second, "volume", "rm", "--", volumeName)
 	host.InvalidateCaches()
 	return err
 }

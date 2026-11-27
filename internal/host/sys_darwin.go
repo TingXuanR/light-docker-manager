@@ -7,8 +7,17 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+)
+
+var (
+	ramOnce     sync.Once
+	cachedRAMGB int
+
+	chipOnce   sync.Once
+	cachedChip string
 )
 
 // DiskSpaceGB returns available and total GiB on the filesystem containing targetPath.
@@ -29,29 +38,35 @@ func DiskSpaceGB(targetPath string) (freeGB, totalGB float64) {
 	return free, total
 }
 
-// HostTotalRAMGB returns total physical RAM in whole GiB on macOS via sysctl.
+// HostTotalRAMGB returns total physical RAM in whole GiB on macOS via sysctl (cached once per process).
 func HostTotalRAMGB() int {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/sbin/sysctl", "-n", "hw.memsize").Output()
-	if err != nil {
-		return 0
-	}
-	bytesVal, err := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 64)
-	if err != nil {
-		return 0
-	}
-	return int((bytesVal + (1024*1024*1024 - 1)) / (1024 * 1024 * 1024))
+	ramOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "/usr/sbin/sysctl", "-n", "hw.memsize").Output()
+		if err != nil {
+			return
+		}
+		bytesVal, err := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 64)
+		if err != nil {
+			return
+		}
+		cachedRAMGB = int((bytesVal + (1024*1024*1024 - 1)) / (1024 * 1024 * 1024))
+	})
+	return cachedRAMGB
 }
 
-// HostChipName returns the Apple Silicon / CPU brand string via sysctl.
+// HostChipName returns the Apple Silicon / CPU brand string via sysctl (cached once per process).
 func HostChipName() string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if out, err := exec.CommandContext(ctx, "/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string").Output(); err == nil {
-		if brand := strings.TrimSpace(string(out)); brand != "" {
-			return brand
+	chipOnce.Do(func() {
+		cachedChip = "Apple Silicon"
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if out, err := exec.CommandContext(ctx, "/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string").Output(); err == nil {
+			if brand := strings.TrimSpace(string(out)); brand != "" {
+				cachedChip = brand
+			}
 		}
-	}
-	return "Apple Silicon"
+	})
+	return cachedChip
 }

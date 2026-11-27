@@ -132,6 +132,10 @@
         buf = lines.pop() || "";
         for (const rawLine of lines) {
           const line = rawLine.replace(/\r$/, "");
+          if (line === "") {
+            currentEvent = "log";
+            continue;
+          }
           if (line.startsWith("event:")) {
             currentEvent = line.slice(6).trim();
           } else if (line.startsWith("data:")) {
@@ -296,13 +300,22 @@
       const tdPorts = document.createElement("td");
       if (c.bindings && c.bindings.length > 0) {
         for (const p of c.bindings) {
-          const a = document.createElement("a");
-          a.className = "port-link";
-          a.href = "http://127.0.0.1:" + encodeURIComponent(p.hostPort);
-          a.target = "_blank";
-          a.rel = "noopener noreferrer";
-          a.textContent = p.hostPort + "→" + p.containerPort;
-          tdPorts.appendChild(a);
+          const firstPort = String(p.hostPort || "").split("-")[0];
+          const label = p.hostPort + "→" + p.containerPort;
+          if (/^\d{1,5}$/.test(firstPort)) {
+            const a = document.createElement("a");
+            a.className = "port-link";
+            a.href = "http://127.0.0.1:" + encodeURIComponent(firstPort);
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = label;
+            tdPorts.appendChild(a);
+          } else {
+            const span = document.createElement("span");
+            span.className = "muted";
+            span.textContent = label + " ";
+            tdPorts.appendChild(span);
+          }
         }
       } else {
         tdPorts.textContent = "-";
@@ -583,34 +596,26 @@
 
   async function refreshActiveTab(force = false) {
     try {
-      await loadOverview(force);
+      const ovPromise = loadOverview(force);
+      let tabPromise = null;
       switch (currentTab) {
-        case "containers": {
-          const res = await apiFetch("/api/containers");
-          renderContainers(res.containers);
+        case "containers":
+          tabPromise = apiFetch("/api/containers").then((res) => renderContainers(res.containers));
           break;
-        }
-        case "compose": {
-          const res = await apiFetch("/api/compose");
-          renderCompose(res.projects);
+        case "compose":
+          tabPromise = apiFetch("/api/compose").then((res) => renderCompose(res.projects));
           break;
-        }
-        case "images": {
-          const res = await apiFetch("/api/images");
-          renderImages(res.images);
+        case "images":
+          tabPromise = apiFetch("/api/images").then((res) => renderImages(res.images));
           break;
-        }
-        case "volumes": {
-          const res = await apiFetch("/api/volumes");
-          renderVolumes(res.volumes);
+        case "volumes":
+          tabPromise = apiFetch("/api/volumes").then((res) => renderVolumes(res.volumes));
           break;
-        }
-        case "backups": {
-          const res = await apiFetch("/api/backups");
-          renderBackups(res.summary);
+        case "backups":
+          tabPromise = apiFetch("/api/backups").then((res) => renderBackups(res.summary));
           break;
-        }
       }
+      await (tabPromise ? Promise.all([ovPromise, tabPromise]) : ovPromise);
     } catch (err) {
       showToast(err.message, true);
     }

@@ -31,6 +31,7 @@ type State struct {
 	version    string
 	onShutdown context.CancelFunc
 	etagPrefix string
+	streamSem  chan struct{}
 }
 
 // NewState initializes server State with config, token, version, and shutdown callback.
@@ -43,6 +44,20 @@ func NewState(cfg config.AppConfig, cfgPath, token, version string, onShutdown c
 		version:    version,
 		onShutdown: onShutdown,
 		etagPrefix: `"` + hex.EncodeToString(sum[:8]) + `"`,
+		streamSem:  make(chan struct{}, 8),
+	}
+}
+
+func (s *State) acquireStreamSlot(w http.ResponseWriter) (func(), bool) {
+	if s.streamSem == nil {
+		return func() {}, true
+	}
+	select {
+	case s.streamSem <- struct{}{}:
+		return func() { <-s.streamSem }, true
+	default:
+		security.WriteError(w, http.StatusTooManyRequests, "并发流式任务过多，请稍后再试")
+		return nil, false
 	}
 }
 
@@ -183,7 +198,7 @@ func (s *State) handleSelectContext(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *State) handleStartDocker(w http.ResponseWriter, r *http.Request) {
-	msg, err := host.StartDockerBackend(r.Context())
+	msg, err := host.StartDockerBackend(r.Context(), s.activeContext())
 	if err != nil {
 		security.WriteError(w, http.StatusBadRequest, err.Error())
 		return
@@ -262,6 +277,11 @@ func (s *State) handleRunContainerStream(w http.ResponseWriter, r *http.Request)
 		security.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	release, ok := s.acquireStreamSlot(w)
+	if !ok {
+		return
+	}
+	defer release()
 	flusher := prepareSSEHeaders(w)
 	docker.StreamRunContainer(r.Context(), w, flusher, s.activeContext(), spec)
 }
@@ -352,6 +372,11 @@ func (s *State) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *State) handleContainerLogsStream(w http.ResponseWriter, r *http.Request) {
+	release, ok := s.acquireStreamSlot(w)
+	if !ok {
+		return
+	}
+	defer release()
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
 	flusher := prepareSSEHeaders(w)
@@ -422,6 +447,11 @@ func (s *State) handleComposeActionStream(w http.ResponseWriter, r *http.Request
 		security.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	release, ok := s.acquireStreamSlot(w)
+	if !ok {
+		return
+	}
+	defer release()
 	cfg := s.currentConfig()
 	flusher := prepareSSEHeaders(w)
 	docker.StreamComposeAction(r.Context(), w, flusher, cfg.DockerContext, req.WorkDir, req.Project, req.Action, cfg.ComposeRoots)
@@ -444,6 +474,11 @@ func (s *State) handlePullImageStream(w http.ResponseWriter, r *http.Request) {
 		security.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	release, ok := s.acquireStreamSlot(w)
+	if !ok {
+		return
+	}
+	defer release()
 	flusher := prepareSSEHeaders(w)
 	docker.StreamPullImage(r.Context(), w, flusher, s.activeContext(), req.Image)
 }
@@ -529,6 +564,11 @@ func (s *State) handleExportImageStream(w http.ResponseWriter, r *http.Request) 
 		security.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	release, ok := s.acquireStreamSlot(w)
+	if !ok {
+		return
+	}
+	defer release()
 	cfg := s.currentConfig()
 	flusher := prepareSSEHeaders(w)
 	backup.StreamExportImage(r.Context(), w, flusher, cfg.DockerContext, req.Image, cfg.BackupDir)
@@ -542,6 +582,11 @@ func (s *State) handleExportVolumeStream(w http.ResponseWriter, r *http.Request)
 		security.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	release, ok := s.acquireStreamSlot(w)
+	if !ok {
+		return
+	}
+	defer release()
 	cfg := s.currentConfig()
 	flusher := prepareSSEHeaders(w)
 	backup.StreamExportVolume(r.Context(), w, flusher, cfg.DockerContext, req.Volume, cfg.BackupDir)
@@ -555,6 +600,11 @@ func (s *State) handleRestoreImageStream(w http.ResponseWriter, r *http.Request)
 		security.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	release, ok := s.acquireStreamSlot(w)
+	if !ok {
+		return
+	}
+	defer release()
 	cfg := s.currentConfig()
 	flusher := prepareSSEHeaders(w)
 	backup.StreamRestoreImage(r.Context(), w, flusher, cfg.DockerContext, cfg.BackupDir, req.Archive)
@@ -569,6 +619,11 @@ func (s *State) handleRestoreVolumeStream(w http.ResponseWriter, r *http.Request
 		security.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	release, ok := s.acquireStreamSlot(w)
+	if !ok {
+		return
+	}
+	defer release()
 	cfg := s.currentConfig()
 	flusher := prepareSSEHeaders(w)
 	backup.StreamRestoreVolume(r.Context(), w, flusher, cfg.DockerContext, cfg.BackupDir, req.Archive, req.Volume)

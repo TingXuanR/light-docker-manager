@@ -58,6 +58,9 @@ func TestIsValidVolumeMount(t *testing.T) {
 		"/etc:/host-etc:ro",
 		"/System/Library:/sys:ro",
 		"/Users/developer/.ssh:/root/.ssh:ro",
+		"~/.orbstack/run:/sock",
+		"/Users/developer/.docker/run:/sock",
+		"/Users/developer/Library/LaunchAgents:/la",
 		"/Users/developer/../etc:/x",
 		"/opt/homebrew:/brew:ro",
 	}
@@ -193,7 +196,7 @@ func TestMiddlewareAuthAndCSRF(t *testing.T) {
 		t.Fatalf("expected 200 with token+XHR, got %d", rec.Code)
 	}
 
-	// Cookie auth allowed only on GET (for EventSource)
+	// Cookie auth allowed on GET (for EventSource)
 	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19876/api/overview", nil)
 	req.Host = "127.0.0.1:19876"
 	req.AddCookie(&http.Cookie{Name: AuthCookieName, Value: tok})
@@ -201,6 +204,38 @@ func TestMiddlewareAuthAndCSRF(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on GET with cookie, got %d", rec.Code)
+	}
+
+	// Cookie auth allowed on POST after Cmd+R reload when X-Requested-With is present
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19876/api/settings", nil)
+	req.Host = "127.0.0.1:19876"
+	req.AddCookie(&http.Cookie{Name: AuthCookieName, Value: tok})
+	req.Header.Set("X-Requested-With", ExpectedXHRHeader)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on POST with cookie+XHR, got %d", rec.Code)
+	}
+
+	// Cookie auth on POST without X-Requested-With rejected
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19876/api/settings", nil)
+	req.Host = "127.0.0.1:19876"
+	req.AddCookie(&http.Cookie{Name: AuthCookieName, Value: tok})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on POST with cookie but no XHR header, got %d", rec.Code)
+	}
+
+	// Cross-site Sec-Fetch-Site rejected even with valid cookie
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19876/api/overview", nil)
+	req.Host = "127.0.0.1:19876"
+	req.AddCookie(&http.Cookie{Name: AuthCookieName, Value: tok})
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-site Sec-Fetch-Site, got %d", rec.Code)
 	}
 }
 

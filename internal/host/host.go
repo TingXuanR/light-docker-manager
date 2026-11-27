@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	contextCacheTTL  = 10 * time.Second
-	overviewCacheTTL = 5 * time.Second
-	maxOutputBytes   = 4 * 1024 * 1024
+	contextCacheTTL        = 10 * time.Second
+	overviewCacheTTL       = 5 * time.Second
+	composeVersionCacheTTL = 60 * time.Second
+	maxOutputBytes         = 4 * 1024 * 1024
 )
 
 // ContextInfo represents one local Docker CLI context (e.g. orbstack, desktop-linux, colima).
@@ -66,23 +67,34 @@ type Overview struct {
 }
 
 var (
-	cacheMu          sync.Mutex
-	cachedContexts   []ContextInfo
-	cachedContextsAt time.Time
-	cachedOverview   map[string]overviewCacheEntry = make(map[string]overviewCacheEntry)
+	cacheMu             sync.Mutex
+	cachedContexts      []ContextInfo
+	cachedContextsAt    time.Time
+	cachedOverview      map[string]overviewCacheEntry = make(map[string]overviewCacheEntry)
+	cachedComposeVer    string
+	cachedComposeVerAt  time.Time
+	inflightMu          sync.Mutex
+	inflightOverviews   map[string]*overviewCall = make(map[string]*overviewCall)
 )
+
+type overviewCall struct {
+	done chan struct{}
+	val  Overview
+}
 
 type overviewCacheEntry struct {
 	val Overview
 	at  time.Time
 }
 
-// InvalidateCaches clears cached Docker context lists and overview snapshots.
+// InvalidateCaches clears cached Docker context lists, compose version, and overview snapshots.
 func InvalidateCaches() {
 	cacheMu.Lock()
 	cachedContexts = nil
 	cachedContextsAt = time.Time{}
 	cachedOverview = make(map[string]overviewCacheEntry)
+	cachedComposeVer = ""
+	cachedComposeVerAt = time.Time{}
 	cacheMu.Unlock()
 }
 
@@ -381,6 +393,7 @@ type dockerInfoPayload struct {
 }
 
 // GetOverviewWithOptions probes local Docker CLI/engine status, stats, disk, and diagnostics.
+// Simultaneous identical calls share a single in-flight probe cleanly.
 func GetOverviewWithOptions(ctx context.Context, preferredCtx, diskPath string, force bool) Overview {
 	cacheKey := preferredCtx + "|" + diskPath
 	cacheMu.Lock()
@@ -392,6 +405,57 @@ func GetOverviewWithOptions(ctx context.Context, preferredCtx, diskPath string, 
 	}
 	cacheMu.Unlock()
 
+	inflightMu.Lock()
+	if call, ok := inflightOverviews[cacheKey]; ok {
+		inflightMu.Unlock()
+		select {
+		case <-call.done:
+			return call.val
+		case <-ctx.Done():
+			return Overview{Timestamp: time.Now().Format("15:04:05")}
+		}
+	}
+	call := &overviewCall{done: make(chan struct{})}
+	inflightOverviews[cacheKey] = call
+	inflightMu.Unlock()
+
+	ov := computeOverview(ctx, preferredCtx, diskPath, force)
+
+	cacheMu.Lock()
+	cachedOverview[cacheKey] = overviewCacheEntry{val: ov, at: time.Now()}
+	cacheMu.Unlock()
+
+	call.val = ov
+	inflightMu.Lock()
+	delete(inflightOverviews, cacheKey)
+	inflightMu.Unlock()
+	close(call.done)
+	return ov
+}
+
+func getComposeVersionCached(ctx context.Context, activeCtx string, force bool) string {
+	cacheMu.Lock()
+	if !force && cachedComposeVer != "" && time.Since(cachedComposeVerAt) < composeVersionCacheTTL {
+		v := cachedComposeVer
+		cacheMu.Unlock()
+		return v
+	}
+	cacheMu.Unlock()
+
+	if verOut, err := RunDocker(ctx, activeCtx, 4*time.Second, "compose", "version", "--short"); err == nil {
+		ver := strings.TrimPrefix(strings.TrimSpace(verOut), "v")
+		if ver != "" {
+			cacheMu.Lock()
+			cachedComposeVer = ver
+			cachedComposeVerAt = time.Now()
+			cacheMu.Unlock()
+			return ver
+		}
+	}
+	return ""
+}
+
+func computeOverview(ctx context.Context, preferredCtx, diskPath string, force bool) Overview {
 	_, _, installed := ResolveDockerBin()
 	contexts := ListContextsCached(ctx, force)
 	activeCtx := ResolveActiveContext(contexts, preferredCtx)
@@ -418,45 +482,61 @@ func GetOverviewWithOptions(ctx context.Context, preferredCtx, diskPath string, 
 	}
 
 	if installed {
-		if verOut, err := RunDocker(ctx, activeCtx, 4*time.Second, "compose", "version", "--short"); err == nil {
-			ov.ComposeVersion = strings.TrimPrefix(strings.TrimSpace(verOut), "v")
-		}
-		if infoOut, err := RunDocker(ctx, activeCtx, 5*time.Second, "info", "--format", "json"); err == nil {
-			var info dockerInfoPayload
-			if json.Unmarshal([]byte(infoOut), &info) == nil && info.ServerVersion != "" {
-				ov.DockerRunning = true
-				ov.DockerVersion = info.ServerVersion
-				ov.DockerArch = info.Architecture
-				ov.DockerMemTotalGB = float64(info.MemTotal) / (1024 * 1024 * 1024)
-				ov.ContainerCount = info.Containers
-				ov.RunningCount = info.ContainersRunning
-				ov.ImageCount = info.Images
-				if info.Name != "" && strings.Contains(strings.ToLower(info.Name), "orbstack") {
-					ov.BackendName = "OrbStack"
-				}
-			}
-		}
-		if ov.DockerRunning {
-			if volOut, err := RunDocker(ctx, activeCtx, 4*time.Second, "volume", "ls", "-q"); err == nil {
-				for _, line := range strings.Split(strings.TrimSpace(volOut), "\n") {
-					if strings.TrimSpace(line) != "" {
-						ov.VolumeCount++
+		var preWg sync.WaitGroup
+		preWg.Add(2)
+		go func() {
+			defer preWg.Done()
+			ov.ComposeVersion = getComposeVersionCached(ctx, activeCtx, force)
+		}()
+		go func() {
+			defer preWg.Done()
+			if infoOut, err := RunDocker(ctx, activeCtx, 5*time.Second, "info", "--format", "json"); err == nil {
+				var info dockerInfoPayload
+				if json.Unmarshal([]byte(infoOut), &info) == nil && info.ServerVersion != "" {
+					ov.DockerRunning = true
+					ov.DockerVersion = info.ServerVersion
+					ov.DockerArch = info.Architecture
+					ov.DockerMemTotalGB = float64(info.MemTotal) / (1024 * 1024 * 1024)
+					ov.ContainerCount = info.Containers
+					ov.RunningCount = info.ContainersRunning
+					ov.ImageCount = info.Images
+					if info.Name != "" && strings.Contains(strings.ToLower(info.Name), "orbstack") {
+						ov.BackendName = "OrbStack"
 					}
 				}
 			}
-			if ov.RunningCount > 0 {
-				if statOut, err := RunDocker(ctx, activeCtx, 5*time.Second, "stats", "--no-stream", "--format", "{{.MemUsage}}"); err == nil {
-					ov.ContainerMemMB = sumDockerStatsMemMB(statOut)
+		}()
+		preWg.Wait()
+
+		if ov.DockerRunning {
+			var postWg sync.WaitGroup
+			postWg.Add(1)
+			go func() {
+				defer postWg.Done()
+				if volOut, err := RunDocker(ctx, activeCtx, 4*time.Second, "volume", "ls", "-q"); err == nil {
+					cnt := 0
+					for _, line := range strings.Split(strings.TrimSpace(volOut), "\n") {
+						if strings.TrimSpace(line) != "" {
+							cnt++
+						}
+					}
+					ov.VolumeCount = cnt
 				}
+			}()
+			if ov.RunningCount > 0 {
+				postWg.Add(1)
+				go func() {
+					defer postWg.Done()
+					if statOut, err := RunDocker(ctx, activeCtx, 5*time.Second, "stats", "--no-stream", "--format", "{{.MemUsage}}"); err == nil {
+						ov.ContainerMemMB = sumDockerStatsMemMB(statOut)
+					}
+				}()
 			}
+			postWg.Wait()
 		}
 	}
 
 	ov.Diagnostics = buildDiagnostics(ov)
-
-	cacheMu.Lock()
-	cachedOverview[cacheKey] = overviewCacheEntry{val: ov, at: time.Now()}
-	cacheMu.Unlock()
 	return ov
 }
 
@@ -545,32 +625,35 @@ func buildDiagnostics(ov Overview) []DiagItem {
 }
 
 // StartDockerBackend starts OrbStack, Docker Desktop, Rancher Desktop, or Colima on macOS and waits for daemon readiness.
-func StartDockerBackend(ctx context.Context) (string, error) {
+func StartDockerBackend(ctx context.Context, dockerCtx string) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", errors.New("仅在 macOS 上支持自动拉起 Docker 后台应用")
 	}
+
+	tctx, cancel := context.WithTimeout(ctx, 28*time.Second)
+	defer cancel()
 
 	startedName := ""
 	switch {
 	case pathExists("/Applications/OrbStack.app"):
 		startedName = "OrbStack"
-		if err := exec.CommandContext(ctx, "/usr/bin/open", "-a", "/Applications/OrbStack.app").Run(); err != nil {
+		if err := exec.CommandContext(tctx, "/usr/bin/open", "-a", "/Applications/OrbStack.app").Run(); err != nil {
 			return "", fmt.Errorf("启动 OrbStack 失败: %w", err)
 		}
 	case pathExists("/Applications/Docker.app"):
 		startedName = "Docker Desktop"
-		if err := exec.CommandContext(ctx, "/usr/bin/open", "-a", "/Applications/Docker.app").Run(); err != nil {
+		if err := exec.CommandContext(tctx, "/usr/bin/open", "-a", "/Applications/Docker.app").Run(); err != nil {
 			return "", fmt.Errorf("启动 Docker Desktop 失败: %w", err)
 		}
 	case pathExists("/Applications/Rancher Desktop.app"):
 		startedName = "Rancher Desktop"
-		if err := exec.CommandContext(ctx, "/usr/bin/open", "-a", "/Applications/Rancher Desktop.app").Run(); err != nil {
+		if err := exec.CommandContext(tctx, "/usr/bin/open", "-a", "/Applications/Rancher Desktop.app").Run(); err != nil {
 			return "", fmt.Errorf("启动 Rancher Desktop 失败: %w", err)
 		}
 	default:
 		if colimaBin, err := exec.LookPath("colima"); err == nil && colimaBin != "" {
 			startedName = "Colima"
-			cmd := exec.CommandContext(ctx, colimaBin, "start")
+			cmd := exec.CommandContext(tctx, colimaBin, "start")
 			cmd.Env = append(os.Environ(), "PATH="+EnrichedPATH())
 			if out, err := cmd.CombinedOutput(); err != nil {
 				return "", fmt.Errorf("colima start 失败: %s", strings.TrimSpace(string(out)))
@@ -582,18 +665,15 @@ func StartDockerBackend(ctx context.Context) (string, error) {
 		return "", errors.New("未找到 OrbStack、Docker Desktop、Rancher Desktop 或 Colima")
 	}
 
-	deadline := time.Now().Add(25 * time.Second)
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		if _, err := RunDocker(ctx, "", 3*time.Second, "info", "--format", "{{.ServerVersion}}"); err == nil {
+	for tctx.Err() == nil {
+		if _, err := RunDocker(tctx, dockerCtx, 3*time.Second, "info", "--format", "{{.ServerVersion}}"); err == nil {
 			InvalidateCaches()
 			return fmt.Sprintf("%s 已启动并就绪", startedName), nil
 		}
 		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
+		case <-tctx.Done():
+			InvalidateCaches()
+			return fmt.Sprintf("已触发启动 %s，引擎仍在初始化中，请稍后刷新", startedName), nil
 		case <-time.After(1500 * time.Millisecond):
 		}
 	}
@@ -615,8 +695,11 @@ func OpenInFinder(targetPath string) error {
 	if clean == "" || !security.IsValidBackupDir(clean) {
 		return errors.New("目录路径不安全或无效")
 	}
-	if err := os.MkdirAll(clean, 0755); err != nil {
+	if err := os.MkdirAll(clean, 0700); err != nil {
 		return err
+	}
+	if fi, err := os.Lstat(clean); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return errors.New("目标目录无效或禁止打开符号链接")
 	}
 	return exec.Command("/usr/bin/open", clean).Start()
 }
@@ -626,10 +709,22 @@ func OpenHostTerminal(targetPath string) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("仅在 macOS 上支持打开 Terminal.app")
 	}
-	clean := filepath.Clean(strings.TrimSpace(targetPath))
-	if clean == "" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			clean = home
+	trimmed := strings.TrimSpace(targetPath)
+	var clean string
+	if trimmed == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return errors.New("无法获取用户主目录")
+		}
+		clean = filepath.Clean(home)
+	} else {
+		clean = filepath.Clean(trimmed)
+		if !security.IsValidBackupDir(clean) {
+			return errors.New("目标目录路径不安全或无效")
+		}
+		fi, err := os.Stat(clean)
+		if err != nil || !fi.IsDir() {
+			return errors.New("目标目录不存在或不是文件夹")
 		}
 	}
 	script := `on run argv

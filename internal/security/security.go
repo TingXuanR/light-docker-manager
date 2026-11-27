@@ -236,7 +236,7 @@ func isSensitiveHostPath(cleanPOSIX string) bool {
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		homeClean := strings.ToLower(path.Clean(filepath.ToSlash(home)))
-		if lower == homeClean {
+		if lower == homeClean || lower == homeClean+"/library" || strings.HasPrefix(lower, homeClean+"/library/") {
 			return true
 		}
 	}
@@ -249,6 +249,7 @@ func isSensitiveHostPath(cleanPOSIX string) bool {
 		"/sbin",
 		"/usr",
 		"/etc",
+		"/run",
 		"/private/etc",
 		"/var/root",
 		"/var/db",
@@ -266,7 +267,22 @@ func isSensitiveHostPath(cleanPOSIX string) bool {
 		}
 	}
 
-	sensitiveLeafSegments := []string{"/.ssh", "/.gnupg", "/.aws", "/.kube", "/library/keychains"}
+	sensitiveLeafSegments := []string{
+		"/.ssh",
+		"/.gnupg",
+		"/.aws",
+		"/.kube",
+		"/.docker",
+		"/.orbstack",
+		"/.colima",
+		"/.lima",
+		"/.rd",
+		"/.config",
+		"/.netrc",
+		"/.git-credentials",
+		"/library/keychains",
+		"/library/launchagents",
+	}
 	for _, seg := range sensitiveLeafSegments {
 		if strings.HasSuffix(lower, seg) || strings.Contains(lower, seg+"/") {
 			return true
@@ -279,22 +295,24 @@ func symlinkResolvesToSensitive(p string) bool {
 	if runtime.GOOS == "windows" {
 		return false
 	}
-	cur := filepath.Clean(p)
+	cleanP := filepath.Clean(p)
+	cur := cleanP
 	for cur != "/" && cur != "." {
 		if fi, err := os.Lstat(cur); err == nil {
-			if fi.Mode()&os.ModeSymlink != 0 {
-				resolved, err := filepath.EvalSymlinks(cur)
-				if err != nil {
+			resolved, evalErr := filepath.EvalSymlinks(cur)
+			if evalErr != nil {
+				if fi.Mode()&os.ModeSymlink != 0 {
 					return true
 				}
-				if isSensitiveHostPath(filepath.ToSlash(resolved)) {
-					return true
-				}
+				break
 			}
-			if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-				if isSensitiveHostPath(filepath.ToSlash(resolved)) {
-					return true
-				}
+			rel, relErr := filepath.Rel(cur, cleanP)
+			fullResolved := filepath.ToSlash(resolved)
+			if relErr == nil && rel != "." {
+				fullResolved = path.Clean(fullResolved + "/" + filepath.ToSlash(rel))
+			}
+			if isSensitiveHostPath(fullResolved) {
+				return true
 			}
 			break
 		}
@@ -399,6 +417,10 @@ func MiddlewareWithToken(token string, next http.Handler) http.Handler {
 					WriteError(w, http.StatusForbidden, "forbidden referer")
 					return
 				}
+				if secSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); secSite != "" && secSite != "same-origin" && secSite != "none" {
+					WriteError(w, http.StatusForbidden, "forbidden cross-site request")
+					return
+				}
 
 				if !hasValidToken(r, token) {
 					WriteError(w, http.StatusUnauthorized, "unauthorized")
@@ -442,12 +464,12 @@ func hasValidToken(r *http.Request, expected string) bool {
 			return true
 		}
 	}
-	// Browser EventSource cannot attach custom headers; allow HttpOnly SameSite=Strict cookie on GET streams.
-	if r.Method == http.MethodGet {
-		if c, err := r.Cookie(AuthCookieName); err == nil {
-			if subtle.ConstantTimeCompare([]byte(c.Value), []byte(expected)) == 1 {
-				return true
-			}
+	// HttpOnly SameSite=Strict session cookie covers both EventSource GET streams and post-reload
+	// browser requests once #token= has been stripped from the URL; mutating methods still enforce
+	// loopback Host, Origin/Referer, Sec-Fetch-Site, and X-Requested-With.
+	if c, err := r.Cookie(AuthCookieName); err == nil {
+		if subtle.ConstantTimeCompare([]byte(c.Value), []byte(expected)) == 1 {
+			return true
 		}
 	}
 	return false
