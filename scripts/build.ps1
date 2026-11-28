@@ -16,9 +16,9 @@ if (-not (Test-Path "$root\assets\app.ico")) {
 $syso = "$root\cmd\light-docker-manager\rsrc_windows_amd64.syso"
 if (Get-Command windres -ErrorAction SilentlyContinue) {
     Write-Host "Embedding icon & version resource via windres (v$Version)..."
-    $numParts = ($Version -replace '^v', '').Split('.') | ForEach-Object {
+    $numParts = @(($Version -replace '^v', '').Split('.') | ForEach-Object {
         if ($_ -match '^(\d+)') { [int]$Matches[1] } else { 0 }
-    }
+    })
     while ($numParts.Count -lt 4) { $numParts += 0 }
     $verComma = ($numParts[0..3] -join ',')
     $rcContent = Get-Content "$root\assets\app.rc" -Raw
@@ -28,7 +28,7 @@ if (Get-Command windres -ErrorAction SilentlyContinue) {
     $tmpRc = "$root\assets\_build_app.rc"
     Set-Content -Path $tmpRc -Value $rcContent -Encoding ASCII
     try {
-        windres -i $tmpRc -O coff -o $syso
+        windres -I "$root\assets" -F pe-x86-64 -i $tmpRc -O coff -o $syso
         if ($LASTEXITCODE -ne 0) { throw "windres failed" }
     } finally {
         Remove-Item $tmpRc -Force -ErrorAction SilentlyContinue

@@ -16,7 +16,7 @@ BEGIN
       VALUE "ProductName", "Light Docker Manager\0"
       VALUE "FileDescription", "Lightweight WSL 2 & Native Docker Engine Manager\0"
       VALUE "OriginalFilename", "light-docker-manager.exe\0"
-      VALUE "LegalCopyright", "MIT License\0"
+      VALUE "LegalCopyright", "GNU GPL v3\0"
     END
   END
   BLOCK "VarFileInfo"
