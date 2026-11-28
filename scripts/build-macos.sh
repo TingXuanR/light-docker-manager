@@ -14,8 +14,10 @@ DIST_DIR="$ROOT_DIR/dist"
 APP_DIR="$DIST_DIR/Light Docker Manager.app"
 BIN_PATH="$DIST_DIR/light-docker-manager-darwin-arm64"
 
-echo "==> Running unit tests..."
-go test -race -count=1 ./...
+if [[ "${SKIP_TESTS:-0}" != "1" ]]; then
+  echo "==> Running unit tests..."
+  go test -race -count=1 ./...
+fi
 
 echo "==> Generating macOS AppIcon.icns..."
 python3 "$ROOT_DIR/assets/gen_icon.py"

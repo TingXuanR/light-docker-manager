@@ -9,11 +9,16 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-macos-arm64:
-    runs-on: macos-14
+    runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,8 +26,11 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.27.4'
           cache: false
+
+      - name: Run go vet
+        run: go vet ./...
 
       - name: Run tests
         run: go test -race -count=1 ./...
@@ -30,7 +38,11 @@ jobs:
       - name: Build Light Docker Manager.app (darwin/arm64)
         run: |
           chmod +x scripts/build-macos.sh
-          ./scripts/build-macos.sh "${GITHUB_REF_NAME:-1.0.0-mac}"
+          VER="1.0.0-dev"
+          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            VER="${GITHUB_REF_NAME}"
+          fi
+          SKIP_TESTS=1 ./scripts/build-macos.sh "$VER"
 
       - name: Package release zip
         working-directory: dist
