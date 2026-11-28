@@ -44,18 +44,33 @@ jobs:
           fi
           SKIP_TESTS=1 ./scripts/build-macos.sh "$VER"
 
-      - name: Package release zip
+      - name: Package release dmg
         working-directory: dist
         run: |
-          ditto -c -k --sequesterRsrc --keepParent "Light Docker Manager.app" "LightDockerManager-macOS-arm64.zip"
-          shasum -a 256 "LightDockerManager-macOS-arm64.zip" > SHA256SUMS.txt
+          set -euo pipefail
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_DIR"' EXIT
+          ditto "Light Docker Manager.app" "$STAGE_DIR/Light Docker Manager.app"
+          ln -s /Applications "$STAGE_DIR/Applications"
+          DMG_NAME="LightDockerManager-macOS-arm64.dmg"
+          rm -f "$DMG_NAME"
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "Light Docker Manager" -srcfolder "$STAGE_DIR" -ov -format UDZO -imagekey zlib-level=9 "$DMG_NAME"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 3
+          done
+          shasum -a 256 "$DMG_NAME" > SHA256SUMS.txt
 
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: LightDockerManager-macOS-arm64
           path: |
-            dist/LightDockerManager-macOS-arm64.zip
+            dist/LightDockerManager-macOS-arm64.dmg
             dist/SHA256SUMS.txt
 
   release:
@@ -78,6 +93,6 @@ jobs:
           prerelease: false
           make_latest: "false"
           files: |
-            dist/LightDockerManager-macOS-arm64.zip
+            dist/LightDockerManager-macOS-arm64.dmg
             dist/SHA256SUMS.txt
           generate_release_notes: true
