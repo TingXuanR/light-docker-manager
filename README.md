@@ -1,4 +1,4 @@
-# Docker Manager · macOS (Apple Silicon)
+# Light Docker Manager · macOS (Apple Silicon)
 
 专为 **macOS Apple Silicon (M1/M2/M3/M4, `darwin/arm64`)** 设计的轻量级纯本地 Docker 控制台，零外部运行时依赖，直接通过本地 `docker` CLI 与已安装的 **OrbStack / Docker Desktop / Colima / Rancher Desktop** 协同工作。
 
@@ -14,7 +14,7 @@
 ## 安全模型
 
 - **仅绑定本地回环**：监听地址强制限制在 `127.0.0.1` / `localhost`。
-- **零泄露令牌鉴权**：首次访问生成 256-bit 随机令牌并写入 `~/Library/Application Support/DockerManager/session.token`（权限 `0600`），通过 URL `#token=` 注入并配合 `X-Requested-With: docker-manager` 与 `SameSite=Strict` Cookie 防护跨站请求。
+- **零泄露令牌鉴权**：首次访问生成 256-bit 随机令牌并写入 `~/Library/Application Support/LightDockerManager/session.token`（权限 `0600`），通过 URL `#token=` 注入并配合 `X-Requested-With: light-docker-manager` 与 `SameSite=Strict` Cookie 防护跨站请求。
 - **严格 CSP**：禁用所有内联脚本与内联样式。
 
 ## 本地构建
@@ -24,7 +24,7 @@
 ```bash
 chmod +x scripts/build-macos.sh
 ./scripts/build-macos.sh
-open "dist/Docker Manager.app"
+open "dist/Light Docker Manager.app"
 ```
 
 在 Windows 上交叉编译与校验 `darwin/arm64` 产物：

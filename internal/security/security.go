@@ -20,9 +20,9 @@ import (
 
 const (
 	// ExpectedXHRHeader is required on mutating API calls to defend against cross-site form/CORS requests.
-	ExpectedXHRHeader = "docker-manager"
-	// AuthCookieName carries the session token for browser GET requests such as EventSource streams.
-	AuthCookieName = "docker_mgr_token"
+	ExpectedXHRHeader = "light-docker-manager"
+	// AuthCookieName carries the session token for browser requests.
+	AuthCookieName = "light_docker_mgr_token"
 )
 
 var (

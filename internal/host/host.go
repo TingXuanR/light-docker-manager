@@ -3,7 +3,7 @@ package host
 import (
 	"bytes"
 	"context"
-	"docker-manager/internal/security"
+	"light-docker-manager/internal/security"
 	"encoding/json"
 	"errors"
 	"fmt"

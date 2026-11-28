@@ -68,7 +68,7 @@ func TestDetectHostHardware(t *testing.T) {
 }
 
 func TestPortableCandidateRejectsAppBundle(t *testing.T) {
-	if isPortableDirCandidate("/Applications/Docker Manager.app/Contents/MacOS") {
+	if isPortableDirCandidate("/Applications/Light Docker Manager.app/Contents/MacOS") {
 		t.Fatal("expected .app bundle internal directory not to be treated as portable config dir")
 	}
 }

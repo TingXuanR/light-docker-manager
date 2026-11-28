@@ -11,8 +11,8 @@ if [[ ! "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]]; then
   exit 1
 fi
 DIST_DIR="$ROOT_DIR/dist"
-APP_DIR="$DIST_DIR/Docker Manager.app"
-BIN_PATH="$DIST_DIR/docker-manager-darwin-arm64"
+APP_DIR="$DIST_DIR/Light Docker Manager.app"
+BIN_PATH="$DIST_DIR/light-docker-manager-darwin-arm64"
 
 echo "==> Running unit tests..."
 go test -race -count=1 ./...
@@ -22,13 +22,13 @@ python3 "$ROOT_DIR/assets/gen_icon.py"
 
 echo "==> Building darwin/arm64 binary..."
 mkdir -p "$DIST_DIR"
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.AppVersion=${VERSION}" -o "$BIN_PATH" ./cmd/docker-manager
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.AppVersion=${VERSION}" -o "$BIN_PATH" ./cmd/light-docker-manager
 
-echo "==> Assembling Docker Manager.app..."
+echo "==> Assembling Light Docker Manager.app..."
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/docker-manager"
-chmod +x "$APP_DIR/Contents/MacOS/docker-manager"
+cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/light-docker-manager"
+chmod +x "$APP_DIR/Contents/MacOS/light-docker-manager"
 cp "$ROOT_DIR/assets/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
 cat > "$APP_DIR/Contents/Info.plist" <<EOF
@@ -37,17 +37,17 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>Docker Manager</string>
+  <string>Light Docker Manager</string>
   <key>CFBundleDisplayName</key>
-  <string>Docker Manager</string>
+  <string>Light Docker Manager</string>
   <key>CFBundleIdentifier</key>
-  <string>io.github.docker-manager.macos</string>
+  <string>io.github.light-docker-manager.macos</string>
   <key>CFBundleVersion</key>
   <string>${VERSION}</string>
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleExecutable</key>
-  <string>docker-manager</string>
+  <string>light-docker-manager</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundlePackageType</key>

@@ -1,8 +1,8 @@
 package config
 
 import (
-	"docker-manager/internal/host"
-	"docker-manager/internal/security"
+	"light-docker-manager/internal/host"
+	"light-docker-manager/internal/security"
 	"encoding/json"
 	"errors"
 	"fmt"

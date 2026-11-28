@@ -24,7 +24,7 @@ jobs:
       - name: Run tests
         run: go test -race -count=1 ./...
 
-      - name: Build Docker Manager.app (darwin/arm64)
+      - name: Build Light Docker Manager.app (darwin/arm64)
         run: |
           chmod +x scripts/build-macos.sh
           ./scripts/build-macos.sh "${GITHUB_REF_NAME:-1.0.0-mac}"
@@ -32,10 +32,10 @@ jobs:
       - name: Package release zip
         working-directory: dist
         run: |
-          ditto -c -k --sequesterRsrc --keepParent "Docker Manager.app" "DockerManager-macOS-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "Light Docker Manager.app" "LightDockerManager-macOS-arm64.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DockerManager-macOS-arm64
-          path: dist/DockerManager-macOS-arm64.zip
+          name: LightDockerManager-macOS-arm64
+          path: dist/LightDockerManager-macOS-arm64.zip

@@ -15,7 +15,7 @@ import (
 )
 
 // RuntimeStateDir returns the private per-user runtime state directory with 0700 permissions.
-// On macOS this resolves to ~/Library/Application Support/DockerManager.
+// On macOS this resolves to ~/Library/Application Support/LightDockerManager.
 func RuntimeStateDir() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil || strings.TrimSpace(base) == "" {
@@ -29,7 +29,7 @@ func RuntimeStateDir() (string, error) {
 			base = filepath.Join(home, ".config")
 		}
 	}
-	dir := filepath.Join(base, "DockerManager")
+	dir := filepath.Join(base, "LightDockerManager")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
@@ -174,7 +174,7 @@ func ClearInstanceInfo(addr string) {
 // ComputeHealthProof derives an HMAC-SHA256 proof binding a nonce to the local session token.
 func ComputeHealthProof(token, nonce string) string {
 	mac := hmac.New(sha256.New, []byte(token))
-	mac.Write([]byte("docker-manager:" + nonce))
+	mac.Write([]byte("light-docker-manager:" + nonce))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 

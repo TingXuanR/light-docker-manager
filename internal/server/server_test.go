@@ -2,9 +2,9 @@ package server
 
 import (
 	"bytes"
-	"docker-manager/internal/config"
-	"docker-manager/internal/security"
 	"encoding/json"
+	"light-docker-manager/internal/config"
+	"light-docker-manager/internal/security"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -33,7 +33,7 @@ func TestHealthAndStaticAssets(t *testing.T) {
 	req.Host = "127.0.0.1:19876"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"docker-manager"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"light-docker-manager"`) {
 		t.Fatalf("unexpected health response: %d %s", rec.Code, rec.Body.String())
 	}
 
@@ -41,7 +41,7 @@ func TestHealthAndStaticAssets(t *testing.T) {
 	req.Host = "127.0.0.1:19876"
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Docker Manager") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Light Docker Manager") {
 		t.Fatalf("unexpected index.html response: %d", rec.Code)
 	}
 }

@@ -1,3 +1,3 @@
-module docker-manager
+module light-docker-manager
 
 go 1.24

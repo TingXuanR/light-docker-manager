@@ -3,9 +3,9 @@ package docker
 import (
 	"bufio"
 	"context"
-	"docker-manager/internal/config"
-	"docker-manager/internal/host"
-	"docker-manager/internal/security"
+	"light-docker-manager/internal/config"
+	"light-docker-manager/internal/host"
+	"light-docker-manager/internal/security"
 	"encoding/json"
 	"errors"
 	"fmt"

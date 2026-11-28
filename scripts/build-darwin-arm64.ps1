@@ -65,15 +65,15 @@ foreach ($pkg in @("./internal/security", "./internal/config", "./internal/host"
 }
 Remove-Item -Recurse -Force $testDir
 
-$binOut = Join-Path $RootDir "dist\docker-manager-darwin-arm64"
-go build -trimpath -ldflags="-s -w -X main.AppVersion=1.0.0-mac" -o $binOut ./cmd/docker-manager
+$binOut = Join-Path $RootDir "dist\light-docker-manager-darwin-arm64"
+go build -trimpath -ldflags="-s -w -X main.AppVersion=1.0.0-mac" -o $binOut ./cmd/light-docker-manager
 if ($LASTEXITCODE -ne 0) { throw "darwin/arm64 binary build failed" }
 
 Remove-Item Env:GOOS
 Remove-Item Env:GOARCH
 Remove-Item Env:CGO_ENABLED
 
-Write-Host "==> 5. Generating AppIcon.icns & assembling dist\Docker Manager.app..." -ForegroundColor Cyan
+Write-Host "==> 5. Generating AppIcon.icns & assembling dist\Light Docker Manager.app..." -ForegroundColor Cyan
 if (Get-Command python -ErrorAction SilentlyContinue) {
     python assets/gen_icon.py
 } elseif (Get-Command python3 -ErrorAction SilentlyContinue) {
@@ -82,13 +82,13 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
     throw "python/python3 required to generate AppIcon.icns"
 }
 
-$appBundle = Join-Path $RootDir "dist\Docker Manager.app"
+$appBundle = Join-Path $RootDir "dist\Light Docker Manager.app"
 if (Test-Path $appBundle) { Remove-Item -Recurse -Force $appBundle }
 $macOsDir = Join-Path $appBundle "Contents\MacOS"
 $resDir = Join-Path $appBundle "Contents\Resources"
 New-Item -ItemType Directory -Force -Path $macOsDir, $resDir | Out-Null
 
-Copy-Item $binOut (Join-Path $macOsDir "docker-manager")
+Copy-Item $binOut (Join-Path $macOsDir "light-docker-manager")
 Copy-Item "assets\AppIcon.icns" (Join-Path $resDir "AppIcon.icns")
 
 $plist = @"
@@ -97,17 +97,17 @@ $plist = @"
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>Docker Manager</string>
+  <string>Light Docker Manager</string>
   <key>CFBundleDisplayName</key>
-  <string>Docker Manager</string>
+  <string>Light Docker Manager</string>
   <key>CFBundleIdentifier</key>
-  <string>io.github.docker-manager.macos</string>
+  <string>io.github.light-docker-manager.macos</string>
   <key>CFBundleVersion</key>
   <string>1.0.0-mac</string>
   <key>CFBundleShortVersionString</key>
   <string>1.0.0-mac</string>
   <key>CFBundleExecutable</key>
-  <string>docker-manager</string>
+  <string>light-docker-manager</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundlePackageType</key>

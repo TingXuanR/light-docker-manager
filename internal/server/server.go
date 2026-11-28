@@ -3,11 +3,11 @@ package server
 import (
 	"context"
 	"crypto/sha256"
-	"docker-manager/internal/backup"
-	"docker-manager/internal/config"
-	"docker-manager/internal/docker"
-	"docker-manager/internal/host"
-	"docker-manager/internal/security"
+	"light-docker-manager/internal/backup"
+	"light-docker-manager/internal/config"
+	"light-docker-manager/internal/docker"
+	"light-docker-manager/internal/host"
+	"light-docker-manager/internal/security"
 	"embed"
 	"encoding/hex"
 	"fmt"
@@ -37,7 +37,7 @@ type State struct {
 
 // NewState initializes server State with config, token, version, and shutdown callback.
 func NewState(cfg config.AppConfig, cfgPath, token, version string, onShutdown context.CancelFunc) *State {
-	sum := sha256.Sum256([]byte(version + ":docker-manager-mac"))
+	sum := sha256.Sum256([]byte(version + ":light-docker-manager-mac"))
 	return &State{
 		cfg:        cfg,
 		cfgPath:    cfgPath,
@@ -131,7 +131,7 @@ func (s *State) Handler() http.Handler {
 func (s *State) handleHealth(w http.ResponseWriter, r *http.Request) {
 	payload := map[string]any{
 		"ok":      true,
-		"app":     "docker-manager",
+		"app":     "light-docker-manager",
 		"version": s.version,
 	}
 	if nonce := strings.TrimSpace(r.URL.Query().Get("nonce")); len(nonce) >= 16 && len(nonce) <= 128 {

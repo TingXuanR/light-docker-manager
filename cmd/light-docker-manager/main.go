@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
-	"docker-manager/internal/config"
-	"docker-manager/internal/security"
-	"docker-manager/internal/server"
+	"light-docker-manager/internal/config"
+	"light-docker-manager/internal/security"
+	"light-docker-manager/internal/server"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -63,7 +63,7 @@ func probeExistingInstance(addr, token string) bool {
 	if json.NewDecoder(resp.Body).Decode(&payload) != nil {
 		return false
 	}
-	return payload.OK && payload.App == "docker-manager" && security.VerifyHealthProof(token, nonce, payload.Proof)
+	return payload.OK && payload.App == "light-docker-manager" && security.VerifyHealthProof(token, nonce, payload.Proof)
 }
 
 func main() {
@@ -82,7 +82,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("Docker Manager (macOS ARM64) %s\n", AppVersion)
+		fmt.Printf("Light Docker Manager (macOS ARM64) %s\n", AppVersion)
 		return
 	}
 
@@ -153,7 +153,7 @@ func main() {
 	}()
 
 	url := browserBootstrapURL(actualAddr, token)
-	log.Printf("Docker Manager (macOS) 已启动: http://%s", actualAddr)
+	log.Printf("Light Docker Manager (macOS) 已启动: http://%s", actualAddr)
 	if !*noBrowser {
 		go func() {
 			time.Sleep(250 * time.Millisecond)

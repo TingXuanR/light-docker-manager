@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const XHR_HEADER = "docker-manager";
+  const XHR_HEADER = "light-docker-manager";
   const TAB_META = {
     overview: ["环境概览", "macOS 原生 Docker 引擎与容器状态"],
     containers: ["容器管理", "启停容器、直达端口与交互终端"],
@@ -649,7 +649,7 @@
     for (const panel of document.querySelectorAll(".tab-panel")) {
       panel.classList.toggle("is-hidden", panel.id !== "tab-" + tab);
     }
-    const meta = TAB_META[tab] || ["Docker Manager", ""];
+    const meta = TAB_META[tab] || ["Light Docker Manager", ""];
     $("pageTitle").textContent = meta[0];
     $("pageSubtitle").textContent = meta[1];
     refreshActiveTab();
@@ -784,7 +784,7 @@
     });
 
     $("shutdownBtn").addEventListener("click", async () => {
-      if (!window.confirm("确认退出本地 Docker Manager 服务？")) return;
+      if (!window.confirm("确认退出本地 Light Docker Manager 服务？")) return;
       try {
         await apiFetch("/api/manager/shutdown", { method: "POST" });
         showToast("服务已停止，可关闭此标签页");
