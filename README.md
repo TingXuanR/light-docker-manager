@@ -1,5 +1,7 @@
 # Light Docker Manager · macOS (Apple Silicon)
 
+> **分支说明**：当前 `macos` 分支为 **macOS Apple Silicon (`darwin/arm64`)** 独立纯 Docker 版本；Windows + WSL 2 版本请切换至 [`main` 分支](https://github.com/TingXuanR/light-docker-manager/tree/main)（双分支独立维护，无需互相合并）。
+
 专为 **macOS Apple Silicon (M1/M2/M3/M4, `darwin/arm64`)** 设计的轻量级纯本地 Docker 控制台，零外部运行时依赖，直接通过本地 `docker` CLI 与已安装的 **OrbStack / Docker Desktop / Colima / Rancher Desktop** 协同工作。
 
 ## 功能特性
@@ -32,3 +34,7 @@ open "dist/Light Docker Manager.app"
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build-darwin-arm64.ps1
 ```
+
+## 开源协议
+
+[GNU General Public License v3.0](LICENSE)
