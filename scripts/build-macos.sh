@@ -4,7 +4,12 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="${1:-1.0.0-mac}"
+RAW_VER="${1:-1.0.0-mac}"
+VERSION="${RAW_VER#v}"
+if [[ ! "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]]; then
+  echo "Invalid version: $VERSION" >&2
+  exit 1
+fi
 DIST_DIR="$ROOT_DIR/dist"
 APP_DIR="$DIST_DIR/Docker Manager.app"
 BIN_PATH="$DIST_DIR/docker-manager-darwin-arm64"
@@ -17,7 +22,7 @@ python3 "$ROOT_DIR/assets/gen_icon.py"
 
 echo "==> Building darwin/arm64 binary..."
 mkdir -p "$DIST_DIR"
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$BIN_PATH" ./cmd/docker-manager
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.AppVersion=${VERSION}" -o "$BIN_PATH" ./cmd/docker-manager
 
 echo "==> Assembling Docker Manager.app..."
 rm -rf "$APP_DIR"

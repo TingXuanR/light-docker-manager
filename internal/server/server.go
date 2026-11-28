@@ -129,11 +129,15 @@ func (s *State) Handler() http.Handler {
 }
 
 func (s *State) handleHealth(w http.ResponseWriter, r *http.Request) {
-	security.WriteJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"ok":      true,
 		"app":     "docker-manager",
 		"version": s.version,
-	})
+	}
+	if nonce := strings.TrimSpace(r.URL.Query().Get("nonce")); len(nonce) >= 16 && len(nonce) <= 128 {
+		payload["proof"] = security.ComputeHealthProof(s.token, nonce)
+	}
+	security.WriteJSON(w, http.StatusOK, payload)
 }
 
 func (s *State) handleAuthSession(w http.ResponseWriter, r *http.Request) {
@@ -662,6 +666,10 @@ func (s *State) staticHandler() http.Handler {
 		panic(fmt.Sprintf("embedded web assets missing: %v", err))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if p == "" || p == "." {
 			p = "index.html"

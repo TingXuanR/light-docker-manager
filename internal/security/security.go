@@ -175,7 +175,7 @@ func IsValidVolumeMount(s string) bool {
 	}
 	src := strings.TrimSpace(parts[0])
 	dst := strings.TrimSpace(parts[1])
-	if src == "" || dst == "" || !strings.HasPrefix(dst, "/") {
+	if src == "" || dst == "" || dst == "/" || !strings.HasPrefix(dst, "/") {
 		return false
 	}
 	if hasDotDotSegment(dst) || hasDotDotSegment(src) {
@@ -231,7 +231,8 @@ func isSensitiveHostPath(cleanPOSIX string) bool {
 	cleanPOSIX = path.Clean(strings.ReplaceAll(cleanPOSIX, `\`, `/`))
 	lower := strings.ToLower(cleanPOSIX)
 
-	if lower == "/" {
+	switch lower {
+	case "/", "/users", "/volumes", "/var", "/private", "/private/var", "/tmp", "/private/tmp":
 		return true
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -403,6 +404,8 @@ func MiddlewareWithToken(token string, next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		w.Header().Set("Content-Security-Policy",
 			"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 

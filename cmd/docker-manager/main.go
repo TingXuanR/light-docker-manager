@@ -16,11 +16,12 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 )
 
-const AppVersion = "1.0.0-mac"
+var AppVersion = "1.0.0-mac"
 
 func openBrowser(urlStr string) {
 	switch runtime.GOOS {
@@ -35,12 +36,18 @@ func browserBootstrapURL(addr, token string) string {
 	return fmt.Sprintf("http://%s/#token=%s", addr, token)
 }
 
-func probeExistingInstance(addr string) bool {
+func probeExistingInstance(addr, token string) bool {
 	if _, _, ok := security.IsLoopbackListenAddr(addr); !ok {
 		return false
 	}
+	rawNonce, err := security.GenerateRandomToken()
+	if err != nil || len(rawNonce) < 32 {
+		return false
+	}
+	nonce := rawNonce[:32]
+
 	client := &http.Client{Timeout: 800 * time.Millisecond}
-	resp, err := client.Get("http://" + addr + "/api/health")
+	resp, err := client.Get("http://" + addr + "/api/health?nonce=" + nonce)
 	if err != nil {
 		return false
 	}
@@ -49,16 +56,26 @@ func probeExistingInstance(addr string) bool {
 		return false
 	}
 	var payload struct {
-		OK  bool   `json:"ok"`
-		App string `json:"app"`
+		OK    bool   `json:"ok"`
+		App   string `json:"app"`
+		Proof string `json:"proof"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&payload) != nil {
 		return false
 	}
-	return payload.OK && payload.App == "docker-manager"
+	return payload.OK && payload.App == "docker-manager" && security.VerifyHealthProof(token, nonce, payload.Proof)
 }
 
 func main() {
+	// Strip macOS LaunchServices -psn_* process serial arguments before flag parsing.
+	filteredArgs := os.Args[:1]
+	for _, arg := range os.Args[1:] {
+		if !strings.HasPrefix(arg, "-psn_") {
+			filteredArgs = append(filteredArgs, arg)
+		}
+	}
+	os.Args = filteredArgs
+
 	addrFlag := flag.String("addr", "", "监听地址，仅允许本地回环 (如 127.0.0.1:19876)")
 	noBrowser := flag.Bool("no-browser", false, "启动后不自动打开浏览器")
 	showVersion := flag.Bool("version", false, "显示版本信息")
@@ -91,13 +108,13 @@ func main() {
 		log.Fatalf("初始化本地访问令牌失败: %v", err)
 	}
 
-	if existing := security.LoadInstanceAddr(); existing != "" && probeExistingInstance(existing) {
+	if existing := security.LoadInstanceAddr(); existing != "" && probeExistingInstance(existing, token) {
 		if !*noBrowser {
 			openBrowser(browserBootstrapURL(existing, token))
 		}
 		return
 	}
-	if probeExistingInstance(cfg.ListenAddr) {
+	if probeExistingInstance(cfg.ListenAddr, token) {
 		if !*noBrowser {
 			openBrowser(browserBootstrapURL(cfg.ListenAddr, token))
 		}
@@ -113,6 +130,7 @@ func main() {
 	}
 	actualAddr := ln.Addr().String()
 	security.SaveInstanceInfo(actualAddr)
+	defer security.ClearInstanceInfo(actualAddr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

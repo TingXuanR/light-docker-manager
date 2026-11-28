@@ -61,6 +61,7 @@ func TestIsValidVolumeMount(t *testing.T) {
 		"~/.orbstack/run:/sock",
 		"/Users/developer/.docker/run:/sock",
 		"/Users/developer/Library/LaunchAgents:/la",
+		"foo:/",
 		"/Users/developer/../etc:/x",
 		"/opt/homebrew:/brew:ro",
 	}
@@ -97,6 +98,11 @@ func TestIsValidBackupDir(t *testing.T) {
 	invalid := []string{
 		"/",
 		"~",
+		"/Users",
+		"/Volumes",
+		"/var",
+		"/private",
+		"/tmp",
 		"/System",
 		"/Library/Preferences",
 		"/Applications",
@@ -248,5 +254,20 @@ func TestWriteRestrictedFileAtomic(t *testing.T) {
 	b, err := os.ReadFile(target)
 	if err != nil || string(b) != "secret-token\n" {
 		t.Fatalf("unexpected file contents: %q err=%v", string(b), err)
+	}
+}
+
+func TestHealthProofHMAC(t *testing.T) {
+	const tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const nonce = "abcdef0123456789abcdef0123456789"
+	proof := ComputeHealthProof(tok, nonce)
+	if !VerifyHealthProof(tok, nonce, proof) {
+		t.Fatal("expected valid HMAC health proof to verify")
+	}
+	if VerifyHealthProof("wrong-token", nonce, proof) {
+		t.Fatal("expected wrong token to fail health proof verification")
+	}
+	if VerifyHealthProof(tok, "wrong-nonce", proof) {
+		t.Fatal("expected wrong nonce to fail health proof verification")
 	}
 }

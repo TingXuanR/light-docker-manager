@@ -66,7 +66,7 @@ foreach ($pkg in @("./internal/security", "./internal/config", "./internal/host"
 Remove-Item -Recurse -Force $testDir
 
 $binOut = Join-Path $RootDir "dist\docker-manager-darwin-arm64"
-go build -trimpath -ldflags="-s -w" -o $binOut ./cmd/docker-manager
+go build -trimpath -ldflags="-s -w -X main.AppVersion=1.0.0-mac" -o $binOut ./cmd/docker-manager
 if ($LASTEXITCODE -ne 0) { throw "darwin/arm64 binary build failed" }
 
 Remove-Item Env:GOOS

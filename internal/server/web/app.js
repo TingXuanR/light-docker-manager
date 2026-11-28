@@ -29,6 +29,7 @@
   let currentRestoreArchive = "";
   let activeEventSource = null;
   let activeStreamAbort = null;
+  let refreshSeq = 0;
 
   function $(id) {
     return document.getElementById(id);
@@ -593,35 +594,50 @@
     }
   }
 
-  async function loadOverview(force = false) {
-    const data = await apiFetch("/api/overview" + (force ? "?refresh=1" : ""));
-    renderOverview(data);
-  }
-
   async function refreshActiveTab(force = false) {
+    const seq = ++refreshSeq;
+    const ovReq = apiFetch("/api/overview" + (force ? "?refresh=1" : ""));
+    let tabReq = null;
+    let applyTab = null;
+
+    switch (currentTab) {
+      case "containers":
+        tabReq = apiFetch("/api/containers");
+        applyTab = (res) => renderContainers(res.containers);
+        break;
+      case "compose":
+        tabReq = apiFetch("/api/compose");
+        applyTab = (res) => renderCompose(res.projects);
+        break;
+      case "images":
+        tabReq = apiFetch("/api/images");
+        applyTab = (res) => renderImages(res.images);
+        break;
+      case "volumes":
+        tabReq = apiFetch("/api/volumes");
+        applyTab = (res) => renderVolumes(res.volumes);
+        break;
+      case "backups":
+        tabReq = apiFetch("/api/backups");
+        applyTab = (res) => renderBackups(res.summary);
+        break;
+    }
+
     try {
-      const ovPromise = loadOverview(force);
-      let tabPromise = null;
-      switch (currentTab) {
-        case "containers":
-          tabPromise = apiFetch("/api/containers").then((res) => renderContainers(res.containers));
-          break;
-        case "compose":
-          tabPromise = apiFetch("/api/compose").then((res) => renderCompose(res.projects));
-          break;
-        case "images":
-          tabPromise = apiFetch("/api/images").then((res) => renderImages(res.images));
-          break;
-        case "volumes":
-          tabPromise = apiFetch("/api/volumes").then((res) => renderVolumes(res.volumes));
-          break;
-        case "backups":
-          tabPromise = apiFetch("/api/backups").then((res) => renderBackups(res.summary));
-          break;
+      if (tabReq) {
+        const [ovData, tabData] = await Promise.all([ovReq, tabReq]);
+        if (seq !== refreshSeq) return;
+        renderOverview(ovData);
+        applyTab(tabData);
+      } else {
+        const ovData = await ovReq;
+        if (seq !== refreshSeq) return;
+        renderOverview(ovData);
       }
-      await (tabPromise ? Promise.all([ovPromise, tabPromise]) : ovPromise);
     } catch (err) {
-      showToast(err.message, true);
+      if (seq === refreshSeq) {
+        showToast(err.message, true);
+      }
     }
   }
 
@@ -934,6 +950,17 @@
 
     $("closeStreamModalBtn").addEventListener("click", closeStreamModal);
     $("closeStreamModalBtn2").addEventListener("click", closeStreamModal);
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      if (!$("streamModal").classList.contains("is-hidden")) {
+        closeStreamModal();
+        return;
+      }
+      for (const modal of document.querySelectorAll(".modal:not(.is-hidden)")) {
+        modal.classList.add("is-hidden");
+      }
+    });
   }
 
   async function init() {

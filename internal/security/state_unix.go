@@ -1,9 +1,12 @@
 package security
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,6 +34,9 @@ func RuntimeStateDir() (string, error) {
 		return "", err
 	}
 	_ = os.Chmod(dir, 0700)
+	if fi, err := os.Lstat(dir); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return "", errors.New("runtime state directory is invalid or a symlink")
+	}
 	return dir, nil
 }
 
@@ -143,4 +149,47 @@ func LoadInstanceAddr() string {
 		return ""
 	}
 	return info.Addr
+}
+
+// ClearInstanceInfo removes instance.json if it belongs to the current PID and address.
+func ClearInstanceInfo(addr string) {
+	dir, err := RuntimeStateDir()
+	if err != nil {
+		return
+	}
+	p := filepath.Join(dir, "instance.json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	var info instanceInfo
+	if json.Unmarshal(b, &info) != nil {
+		return
+	}
+	if info.PID == os.Getpid() && info.Addr == addr {
+		_ = os.Remove(p)
+	}
+}
+
+// ComputeHealthProof derives an HMAC-SHA256 proof binding a nonce to the local session token.
+func ComputeHealthProof(token, nonce string) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte("docker-manager:" + nonce))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyHealthProof validates an instance health proof against token and nonce in constant time.
+func VerifyHealthProof(token, nonce, proofHex string) bool {
+	if token == "" || nonce == "" || proofHex == "" {
+		return false
+	}
+	got, err := hex.DecodeString(strings.TrimSpace(proofHex))
+	if err != nil {
+		return false
+	}
+	want, err := hex.DecodeString(ComputeHealthProof(token, nonce))
+	if err != nil {
+		return false
+	}
+	return hmac.Equal(got, want)
 }
