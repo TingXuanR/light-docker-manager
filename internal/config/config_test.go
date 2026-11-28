@@ -88,10 +88,10 @@ func TestDetectHostHardware(t *testing.T) {
 }
 
 func TestPortableConfigAndDefaultBackup(t *testing.T) {
-	if !isPortableDirCandidate(`D:\WSL\wsl-docker-manager\dist`) {
-		t.Fatal("expected D:\\WSL\\wsl-docker-manager\\dist to be portable-friendly")
+	if !isPortableDirCandidate(`D:\WSL\light-docker-manager\dist`) {
+		t.Fatal("expected D:\\WSL\\light-docker-manager\\dist to be portable-friendly")
 	}
-	if isPortableDirCandidate(`C:\Program Files\wsl-docker-manager`) || isPortableDirCandidate(os.TempDir()) {
+	if isPortableDirCandidate(`C:\Program Files\light-docker-manager`) || isPortableDirCandidate(os.TempDir()) {
 		t.Fatal("system/temp directories must not be portable config candidates")
 	}
 	notADir := filepath.Join(t.TempDir(), "file.exe")
@@ -101,8 +101,8 @@ func TestPortableConfigAndDefaultBackup(t *testing.T) {
 	if isPortableDirCandidate(notADir) {
 		t.Fatal("non-directory path must not be a portable config candidate")
 	}
-	def := DefaultAppConfig(`D:\WSL\wsl-docker-manager\dist\config.json`)
-	if !strings.EqualFold(def.BackupDir, `D:\WSL\wsl-docker-manager\backup`) {
+	def := DefaultAppConfig(`D:\WSL\light-docker-manager\dist\config.json`)
+	if !strings.EqualFold(def.BackupDir, `D:\WSL\light-docker-manager\backup`) {
 		t.Fatalf("expected parent backup dir for dist/, got %q", def.BackupDir)
 	}
 }

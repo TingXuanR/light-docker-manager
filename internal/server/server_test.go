@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"wsl-docker-manager/internal/config"
-	"wsl-docker-manager/internal/security"
-	"wsl-docker-manager/internal/wsl"
+	"light-docker-manager/internal/config"
+	"light-docker-manager/internal/security"
+	"light-docker-manager/internal/wsl"
 )
 
 func newTestServer(t *testing.T) (*State, http.Handler, string, *atomic.Bool) {
@@ -50,7 +50,7 @@ func TestServerHealthAndSecurityHeaders(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("invalid json response: %v", err)
 	}
-	if payload["ok"] != true || payload["app"] != "wsl-docker-manager" || payload["version"] != "1.0.0-test" {
+	if payload["ok"] != true || payload["app"] != "light-docker-manager" || payload["version"] != "1.0.0-test" {
 		t.Fatalf("unexpected health payload: %+v", payload)
 	}
 	if rec.Header().Get("Referrer-Policy") != "no-referrer" {
@@ -265,7 +265,7 @@ func TestSessionTokenAuthAndCookieFlow(t *testing.T) {
 	st := NewState(cfg, filepath.Join(tmp, "config.json"), "1.0.0-test")
 	const tok = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 	st.SetAuthToken(tok)
-	st.SetTokenHintPath(`C:\Users\demo\AppData\Local\wsl-docker-manager\session.token`)
+	st.SetTokenHintPath(`C:\Users\demo\AppData\Local\light-docker-manager\session.token`)
 	h := BuildHandler(st, "127.0.0.1:19876", nil)
 
 	// Unauthenticated /api/backups fails with 401

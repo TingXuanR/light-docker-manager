@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"wsl-docker-manager/internal/config"
+	"light-docker-manager/internal/config"
 )
 
 func TestParseWSLListVerboseFiltersDockerDesktop(t *testing.T) {

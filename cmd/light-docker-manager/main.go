@@ -13,10 +13,10 @@ import (
 	"syscall"
 	"time"
 
-	"wsl-docker-manager/internal/config"
-	"wsl-docker-manager/internal/security"
-	"wsl-docker-manager/internal/server"
-	"wsl-docker-manager/internal/wsl"
+	"light-docker-manager/internal/config"
+	"light-docker-manager/internal/security"
+	"light-docker-manager/internal/server"
+	"light-docker-manager/internal/wsl"
 )
 
 var AppVersion = "1.0.0"
@@ -48,7 +48,7 @@ func probeExistingInstance(addr string) bool {
 	if json.NewDecoder(resp.Body).Decode(&payload) != nil {
 		return false
 	}
-	return payload.App == "wsl-docker-manager"
+	return payload.App == "light-docker-manager"
 }
 
 func main() {
@@ -80,7 +80,7 @@ func main() {
 	if err != nil {
 		if probeExistingInstance(*addr) {
 			if *noBrowser {
-				fmt.Fprintf(os.Stderr, "wsl-docker-manager is already running on %s\n", *addr)
+				fmt.Fprintf(os.Stderr, "light-docker-manager is already running on %s\n", *addr)
 				os.Exit(1)
 			}
 			openBrowser(browserBootstrapURL(*addr, token))

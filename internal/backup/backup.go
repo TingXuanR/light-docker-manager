@@ -17,9 +17,9 @@ import (
 	"syscall"
 	"time"
 
-	"wsl-docker-manager/internal/docker"
-	"wsl-docker-manager/internal/security"
-	"wsl-docker-manager/internal/wsl"
+	"light-docker-manager/internal/docker"
+	"light-docker-manager/internal/security"
+	"light-docker-manager/internal/wsl"
 )
 
 type Entry struct {

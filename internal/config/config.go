@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"wsl-docker-manager/internal/security"
+	"light-docker-manager/internal/security"
 )
 
 const MaxComposeRoots = 16
@@ -118,7 +118,7 @@ func ResolveConfigPath() string {
 	}
 	appCfg := ""
 	if appData, err := os.UserConfigDir(); err == nil && appData != "" {
-		appCfg = filepath.Join(appData, "wsl-docker-manager", "config.json")
+		appCfg = filepath.Join(appData, "light-docker-manager", "config.json")
 		if _, err := os.Stat(appCfg); err == nil {
 			return appCfg
 		}

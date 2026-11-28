@@ -116,7 +116,7 @@ func RuntimeStateDir() (string, error) {
 			return "", errors.New("unable to locate local appdata directory")
 		}
 	}
-	dir := filepath.Join(base, "wsl-docker-manager")
+	dir := filepath.Join(base, "light-docker-manager")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}

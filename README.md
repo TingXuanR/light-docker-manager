@@ -1,4 +1,4 @@
-# WSL Docker Manager
+# Light Docker Manager
 
 一款专为 **Windows 10/11 + WSL 2 + 原生 Docker Engine** 打造的极轻量桌面管理控制台（单文件可执行程序，运行时约 `10–16 MB` 内存，零第三方依赖），可作为 Docker Desktop 的纯轻量替代方案。
 
@@ -30,14 +30,14 @@
 
 ## 快速开始
 
-1. 从 Releases 下载 `wsl-docker-manager-windows-amd64.exe`（或自行编译），放到任意非系统目录（例如 `D:\WSL\wsl-docker-manager\`）。
+1. 从 Releases 下载 `light-docker-manager-windows-amd64.exe`（或自行编译），放到任意非系统目录（例如 `D:\WSL\light-docker-manager\`）。
 2. 双击运行即可自动打开本地浏览器界面（默认 `http://127.0.0.1:19876`）。
-3. **便携优先配置**：默认在程序同级目录保存 `config.json` 与 `backup\`（例如 `D:\WSL\wsl-docker-manager\backup`），可在 **「设置 → 通用路径」** 中随时自定义备份目录（如 `D:\WSL\backup`）与多个 Compose 扫描目录（默认 `~/docker`）。
+3. **便携优先配置**：默认在程序同级目录保存 `config.json` 与 `backup\`（例如 `D:\WSL\light-docker-manager\backup`），可在 **「设置 → 通用路径」** 中随时自定义备份目录（如 `D:\WSL\backup`）与多个 Compose 扫描目录（默认 `~/docker`）。
 
 ### 命令行参数
 
 ```text
-wsl-docker-manager.exe -addr 127.0.0.1:19876 -no-browser
+light-docker-manager.exe -addr 127.0.0.1:19876 -no-browser
 ```
 
 - `-addr`：自定义本地监听地址（默认 `127.0.0.1:19876`；交互模式下若被占用将自动分配空闲端口，搭配 `-no-browser` 时若端口不可用则直接报错退出）
@@ -51,7 +51,7 @@ wsl-docker-manager.exe -addr 127.0.0.1:19876 -no-browser
 .\scripts\build.ps1 -Version 1.0.0
 ```
 
-编译产物位于 `dist\wsl-docker-manager.exe`。
+编译产物位于 `dist\light-docker-manager.exe`。
 
 ## 常见问题
 

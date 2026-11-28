@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	ExpectedXHRHeader = "wsl-docker-manager"
+	ExpectedXHRHeader = "light-docker-manager"
 	AuthCookieName    = "wsl_mgr_token"
 )
 

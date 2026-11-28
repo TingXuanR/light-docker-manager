@@ -6,7 +6,7 @@
 *.dmg
 *.icns
 dist/
-cmd/wsl-docker-manager/*.syso
+cmd/light-docker-manager/*.syso
 
 # Local runtime state & backups
 config.json

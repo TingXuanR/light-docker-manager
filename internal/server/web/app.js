@@ -1,5 +1,5 @@
 (() => {
-  const XHR = { 'X-Requested-With': 'wsl-docker-manager' };
+  const XHR = { 'X-Requested-With': 'light-docker-manager' };
   const $ = (id) => document.getElementById(id);
 
   const ICO = {
@@ -406,7 +406,7 @@
 
   function renderOverview(ov) {
     state.overview = ov;
-    if (ov.version) $('brand-ver').textContent = `wsl-docker-manager v${ov.version}`;
+    if (ov.version) $('brand-ver').textContent = `light-docker-manager v${ov.version}`;
 
     const sel = $('distro-select');
     const distros = ov.distros || [];

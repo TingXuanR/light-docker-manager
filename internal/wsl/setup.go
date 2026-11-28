@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"wsl-docker-manager/internal/security"
+	"light-docker-manager/internal/security"
 )
 
 type OnlineDistro struct {

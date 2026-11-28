@@ -15,8 +15,8 @@ import (
 	"time"
 	"unsafe"
 
-	"wsl-docker-manager/internal/config"
-	"wsl-docker-manager/internal/security"
+	"light-docker-manager/internal/config"
+	"light-docker-manager/internal/security"
 )
 
 type DistroInfo struct {

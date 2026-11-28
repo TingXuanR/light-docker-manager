@@ -13,7 +13,7 @@ if (-not (Test-Path "$root\assets\app.ico")) {
     }
 }
 
-$syso = "$root\cmd\wsl-docker-manager\rsrc_windows_amd64.syso"
+$syso = "$root\cmd\light-docker-manager\rsrc_windows_amd64.syso"
 if (Get-Command windres -ErrorAction SilentlyContinue) {
     Write-Host "Embedding icon & version resource via windres (v$Version)..."
     $numParts = ($Version -replace '^v', '').Split('.') | ForEach-Object {
@@ -50,9 +50,9 @@ if (-not $SkipTests) {
 }
 
 New-Item -ItemType Directory -Force -Path "$root\dist" | Out-Null
-$outExe = "$root\dist\wsl-docker-manager.exe"
+$outExe = "$root\dist\light-docker-manager.exe"
 $ldflags = "-s -w -H windowsgui -X main.AppVersion=$Version"
-go build -ldflags $ldflags -o $outExe ./cmd/wsl-docker-manager
+go build -ldflags $ldflags -o $outExe ./cmd/light-docker-manager
 if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 
 $item = Get-Item $outExe

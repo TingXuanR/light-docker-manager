@@ -12,11 +12,11 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"wsl-docker-manager/internal/backup"
-	"wsl-docker-manager/internal/config"
-	"wsl-docker-manager/internal/docker"
-	"wsl-docker-manager/internal/security"
-	"wsl-docker-manager/internal/wsl"
+	"light-docker-manager/internal/backup"
+	"light-docker-manager/internal/config"
+	"light-docker-manager/internal/docker"
+	"light-docker-manager/internal/security"
+	"light-docker-manager/internal/wsl"
 )
 
 //go:embed web/*
@@ -110,7 +110,7 @@ func BuildHandler(st *State, listenAddr string, shutdownFn func()) http.Handler 
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		security.WriteJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
-			"app":          "wsl-docker-manager",
+			"app":          "light-docker-manager",
 			"version":      st.version,
 			"authRequired": authToken != "",
 		})

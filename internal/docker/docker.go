@@ -18,8 +18,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"wsl-docker-manager/internal/security"
-	"wsl-docker-manager/internal/wsl"
+	"light-docker-manager/internal/security"
+	"light-docker-manager/internal/wsl"
 )
 
 type PortBinding struct {
