@@ -18,7 +18,7 @@ func TestHelperSSEProcess(t *testing.T) {
 		return
 	}
 	fmt.Println("tick-start")
-	time.Sleep(320 * time.Millisecond)
+	time.Sleep(550 * time.Millisecond)
 	fmt.Println("tick-end")
 	os.Exit(0)
 }
@@ -71,7 +71,7 @@ func TestStreamCommandSSESurvivesServerReadTimeout(t *testing.T) {
 	defer ln.Close()
 
 	srv := &http.Server{
-		ReadTimeout: 120 * time.Millisecond,
+		ReadTimeout: 250 * time.Millisecond,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			StreamCommandSSEWithStdin(w, r, nil, "intro", nil, exe, "-test.run=^TestHelperSSEProcess$")
 		}),

@@ -1,5 +1,7 @@
 # Light Docker Manager
 
+> **分支说明**：当前 `main` 分支为 **Windows + WSL 2** 版本；Apple Silicon macOS 纯 Docker 版本请切换至 [`macos` 分支](https://github.com/TingXuanR/light-docker-manager/tree/macos)（双分支独立维护，无需互相合并）。
+
 一款专为 **Windows 10/11 + WSL 2 + 原生 Docker Engine** 打造的极轻量桌面管理控制台（单文件可执行程序，运行时约 `10–16 MB` 内存，零第三方依赖），可作为 Docker Desktop 的纯轻量替代方案。
 
 ## 核心特性

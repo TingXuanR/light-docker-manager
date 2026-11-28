@@ -108,7 +108,13 @@ func TestServerHealthAndSecurityHeaders(t *testing.T) {
 }
 
 func TestMutatingStreamRoutesRequirePOSTAndXHR(t *testing.T) {
-	_, h, _, _ := newTestServer(t)
+	st, h, _, _ := newTestServer(t)
+	st.setOverviewCache(wsl.Overview{
+		Distros:        []wsl.DistroInfo{{Name: "DemoDistro", State: "Running", Version: 2, Default: true}},
+		SelectedDistro: "DemoDistro",
+		LinuxHome:      "/home/demo",
+	})
+	t.Cleanup(func() { wsl.InvalidateCaches("") })
 
 	routes := []string{
 		"/api/compose/0:demo/stream/up",
