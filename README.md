@@ -62,4 +62,4 @@ light-docker-manager.exe -addr 127.0.0.1:19876 -no-browser
 
 ## 开源协议
 
-[MIT License](LICENSE)
+[GNU General Public License v3.0](LICENSE)
