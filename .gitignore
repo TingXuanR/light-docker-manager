@@ -10,7 +10,7 @@ cmd/wsl-docker-manager/*.syso
 
 # Local runtime state & backups
 config.json
-backup/
+/backup/
 
 # OS / Editor
 .DS_Store
