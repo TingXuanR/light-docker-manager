@@ -16,10 +16,11 @@ const MaxComposeRoots = 16
 
 // AppConfig stores user preferences for Docker context, Compose directories, backups, and bind address.
 type AppConfig struct {
-	DockerContext string   `json:"dockerContext"`
-	ComposeRoots  []string `json:"composeRoots"`
-	BackupDir     string   `json:"backupDir"`
-	ListenAddr    string   `json:"listenAddr"`
+	DockerContext   string   `json:"dockerContext"`
+	ComposeRoots    []string `json:"composeRoots"`
+	BackupDir       string   `json:"backupDir"`
+	ListenAddr      string   `json:"listenAddr"`
+	AutoExitMinutes int      `json:"autoExitMinutes"`
 }
 
 // HostHardware summarizes Apple Silicon / macOS host resources.
@@ -155,6 +156,9 @@ func LoadFrom(path string) (AppConfig, error) {
 	if cfg.ComposeRoots == nil {
 		cfg.ComposeRoots = []string{}
 	}
+	if cfg.AutoExitMinutes < 0 || cfg.AutoExitMinutes > 1440 {
+		cfg.AutoExitMinutes = 0
+	}
 	return cfg, nil
 }
 
@@ -253,6 +257,9 @@ func ValidateAppConfig(cfg AppConfig) (AppConfig, error) {
 	}
 	if _, _, ok := security.IsLoopbackListenAddr(out.ListenAddr); !ok {
 		return out, errors.New("监听地址必须限定在本地回环（127.0.0.1 / localhost）")
+	}
+	if out.AutoExitMinutes < 0 || out.AutoExitMinutes > 1440 {
+		return out, errors.New("管理端自动退出时间需为 0（关闭）或 1–1440 分钟")
 	}
 	return out, nil
 }

@@ -30,6 +30,9 @@ type PortBinding struct {
 	HostPort      string `json:"hostPort"`
 	ContainerPort string `json:"containerPort"`
 	Protocol      string `json:"protocol"`
+	URL           string `json:"url,omitempty"`
+	CopyVal       string `json:"copyVal,omitempty"`
+	IsHTTP        bool   `json:"isHttp"`
 }
 
 // ContainerInfo represents one container returned by `docker ps -a`.
@@ -111,14 +114,52 @@ func ParsePortBindings(raw string) []PortBinding {
 			continue
 		}
 		seen[key] = true
+		scheme, isHTTP := httpSchemeForPort(hostPort, contSide)
+		if proto != "tcp" || strings.Contains(hostPort, "-") {
+			isHTTP = false
+		}
+		urlHost := hostIP
+		if strings.Contains(urlHost, ":") {
+			urlHost = "[" + urlHost + "]"
+		}
+		copyVal := urlHost + ":" + hostPort
+		var urlStr string
+		if isHTTP {
+			urlStr = scheme + "://" + copyVal
+		}
 		out = append(out, PortBinding{
 			HostIP:        hostIP,
 			HostPort:      hostPort,
 			ContainerPort: contSide,
 			Protocol:      proto,
+			URL:           urlStr,
+			CopyVal:       copyVal,
+			IsHTTP:        isHTTP,
 		})
 	}
 	return out
+}
+
+func httpSchemeForPort(hostPort, containerPort string) (string, bool) {
+	if hostPort == "" || strings.Contains(hostPort, "-") || strings.Contains(containerPort, "-") {
+		return "", false
+	}
+	n, err := strconv.Atoi(hostPort)
+	if err != nil || n < 1 || n > 65535 {
+		return "", false
+	}
+	for _, p := range []string{containerPort, hostPort} {
+		switch p {
+		case "443", "4443", "7443", "8443", "9443":
+			return "https", true
+		case "20", "21", "22", "23", "25", "53", "110", "143", "465", "587", "993", "995",
+			"1080", "1081", "1433", "1521", "2181", "2375", "2376", "3306", "3307", "3389",
+			"4222", "5432", "5433", "5672", "6379", "6380", "9042", "9092", "11211",
+			"27017", "27018", "27019":
+			return "", false
+		}
+	}
+	return "http", true
 }
 
 // ListContainers lists all containers (running and stopped) in the selected Docker context.

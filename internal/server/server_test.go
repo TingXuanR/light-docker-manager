@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func newTestServer(t *testing.T) (*State, http.Handler, string) {
@@ -118,5 +120,60 @@ func TestStreamConcurrencyLimit(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 when stream semaphore is full, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHeartbeatAndIdleAutoExit(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.AppConfig{
+		DockerContext:   "default",
+		ComposeRoots:    []string{filepath.Join(dir, "compose")},
+		BackupDir:       filepath.Join(dir, "backups"),
+		ListenAddr:      "127.0.0.1:19876",
+		AutoExitMinutes: 5,
+	}
+	const tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	var stopped atomic.Bool
+	st := NewState(cfg, filepath.Join(dir, "config.json"), tok, "test-mac", func() {
+		stopped.Store(true)
+	})
+	h := st.Handler()
+
+	st.lastActivityUnix.Store(1)
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19876/api/heartbeat", nil)
+	req.Host = "127.0.0.1:19876"
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("X-Requested-With", security.ExpectedXHRHeader)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || st.lastActivityUnix.Load() <= 1 {
+		t.Fatalf("expected heartbeat 200 and activity update, got %d ts=%d", rec.Code, st.lastActivityUnix.Load())
+	}
+
+	base := time.Unix(1_700_000_000, 0)
+	st.lastActivityUnix.Store(base.Unix())
+
+	// Active stream blocks auto-exit.
+	st.streamSem <- struct{}{}
+	if st.evaluateIdleExit(base.Add(10*time.Minute), true) || stopped.Load() {
+		t.Fatal("expected busy stream semaphore to prevent idle auto-exit")
+	}
+	<-st.streamSem
+
+	// Within timeout does not exit.
+	if st.evaluateIdleExit(base.Add(12*time.Minute), true) {
+		t.Fatal("expected recently reset idle timer not to exit immediately")
+	}
+
+	// After timeout triggers onShutdown once.
+	if !st.evaluateIdleExit(base.Add(16*time.Minute), true) {
+		t.Fatal("expected idle auto-exit after 5m inactivity")
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && !stopped.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !stopped.Load() {
+		t.Fatal("expected onShutdown callback to be invoked")
 	}
 }

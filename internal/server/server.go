@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,20 +26,22 @@ var webFS embed.FS
 
 // State holds shared server configuration, auth token, and HTTP router.
 type State struct {
-	mu         sync.RWMutex
-	cfg        config.AppConfig
-	cfgPath    string
-	token      string
-	version    string
-	onShutdown context.CancelFunc
-	etagPrefix string
-	streamSem  chan struct{}
+	mu               sync.RWMutex
+	cfg              config.AppConfig
+	cfgPath          string
+	token            string
+	version          string
+	onShutdown       context.CancelFunc
+	etagPrefix       string
+	streamSem        chan struct{}
+	lastActivityUnix atomic.Int64
+	autoExitFired    atomic.Bool
 }
 
 // NewState initializes server State with config, token, version, and shutdown callback.
 func NewState(cfg config.AppConfig, cfgPath, token, version string, onShutdown context.CancelFunc) *State {
 	sum := sha256.Sum256([]byte(version + ":light-docker-manager-mac"))
-	return &State{
+	s := &State{
 		cfg:        cfg,
 		cfgPath:    cfgPath,
 		token:      token,
@@ -47,6 +50,56 @@ func NewState(cfg config.AppConfig, cfgPath, token, version string, onShutdown c
 		etagPrefix: `"` + hex.EncodeToString(sum[:8]) + `"`,
 		streamSem:  make(chan struct{}, 8),
 	}
+	s.lastActivityUnix.Store(time.Now().Unix())
+	return s
+}
+
+// TouchActivity records UI or API activity to reset idle auto-exit countdown.
+func (s *State) TouchActivity() {
+	s.lastActivityUnix.Store(time.Now().Unix())
+}
+
+// IsBusy reports whether any streaming operation is currently running.
+func (s *State) IsBusy() bool {
+	return s.streamSem != nil && len(s.streamSem) > 0
+}
+
+// StartIdleWatchdog checks every 30s if idle auto-exit is configured and no active streams exist.
+func (s *State) StartIdleWatchdog(ctx context.Context, allowAutoExit bool) {
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				if s.evaluateIdleExit(now, allowAutoExit) {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (s *State) evaluateIdleExit(now time.Time, allowAutoExit bool) bool {
+	cfg := s.currentConfig()
+	if !allowAutoExit || cfg.AutoExitMinutes <= 0 {
+		return false
+	}
+	if s.IsBusy() {
+		s.lastActivityUnix.Store(now.Unix())
+		return false
+	}
+	last := time.Unix(s.lastActivityUnix.Load(), 0)
+	if now.Sub(last) < time.Duration(cfg.AutoExitMinutes)*time.Minute {
+		return false
+	}
+	if s.autoExitFired.CompareAndSwap(false, true) && s.onShutdown != nil {
+		go s.onShutdown()
+		return true
+	}
+	return false
 }
 
 func (s *State) acquireStreamSlot(w http.ResponseWriter) (func(), bool) {
@@ -80,6 +133,7 @@ func (s *State) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("POST /api/auth/session", s.handleAuthSession)
+	mux.HandleFunc("POST /api/heartbeat", s.handleHeartbeat)
 	mux.HandleFunc("POST /api/manager/shutdown", s.handleShutdown)
 
 	mux.HandleFunc("GET /api/overview", s.handleOverview)
@@ -125,7 +179,19 @@ func (s *State) Handler() http.Handler {
 
 	mux.Handle("/", s.staticHandler())
 
-	return security.MiddlewareWithToken(s.token, mux)
+	activityHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" {
+			s.TouchActivity()
+		}
+		mux.ServeHTTP(w, r)
+	})
+
+	return security.MiddlewareWithToken(s.token, activityHandler)
+}
+
+func (s *State) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
+	s.TouchActivity()
+	security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *State) handleHealth(w http.ResponseWriter, r *http.Request) {

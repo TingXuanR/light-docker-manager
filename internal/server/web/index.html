@@ -299,6 +299,15 @@
             <label>本地监听地址（仅限 127.0.0.1 / localhost）
               <input id="listenAddrInput" class="text-input" type="text" placeholder="127.0.0.1:19876">
             </label>
+            <label>管理端空闲自动退出（不影响 OrbStack / Docker 与运行中容器）
+              <select id="autoExitSelect" class="text-input">
+                <option value="0">关闭（手动退出）</option>
+                <option value="5">5 分钟</option>
+                <option value="15">15 分钟</option>
+                <option value="30">30 分钟</option>
+                <option value="60">60 分钟</option>
+              </select>
+            </label>
           </div>
           <div class="inline-actions">
             <button id="saveSettingsBtn" class="btn btn-primary" type="button">保存路径配置</button>

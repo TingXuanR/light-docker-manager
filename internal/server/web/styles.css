@@ -603,6 +603,22 @@ code, pre, .code-area {
   margin: 10px 0 0;
 }
 
+.port-copy {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.compose-ports {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
 .log-console {
   margin: 0;
   background: #0f172a;

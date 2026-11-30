@@ -26,10 +26,11 @@ func TestConfigRoundTrip(t *testing.T) {
 	composeRoot := filepath.Join(dir, "compose")
 
 	cfg := AppConfig{
-		DockerContext: "orbstack",
-		ComposeRoots:  []string{composeRoot, composeRoot},
-		BackupDir:     backupDir,
-		ListenAddr:    "127.0.0.1:19877",
+		DockerContext:   "orbstack",
+		ComposeRoots:    []string{composeRoot, composeRoot},
+		BackupDir:       backupDir,
+		ListenAddr:      "127.0.0.1:19877",
+		AutoExitMinutes: 15,
 	}
 	if err := SaveTo(cfgPath, cfg); err != nil {
 		t.Fatalf("SaveTo failed: %v", err)
@@ -44,8 +45,16 @@ func TestConfigRoundTrip(t *testing.T) {
 	if len(loaded.ComposeRoots) != 1 || loaded.ComposeRoots[0] != composeRoot {
 		t.Fatalf("expected deduplicated ComposeRoots, got %+v", loaded.ComposeRoots)
 	}
-	if loaded.BackupDir != backupDir || loaded.ListenAddr != "127.0.0.1:19877" {
+	if loaded.BackupDir != backupDir || loaded.ListenAddr != "127.0.0.1:19877" || loaded.AutoExitMinutes != 15 {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
+	}
+
+	if _, err := ValidateAppConfig(AppConfig{
+		BackupDir:       backupDir,
+		ListenAddr:      "127.0.0.1:19877",
+		AutoExitMinutes: -5,
+	}); err == nil {
+		t.Fatal("expected negative AutoExitMinutes to fail validation")
 	}
 }
 

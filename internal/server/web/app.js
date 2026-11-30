@@ -260,6 +260,35 @@
     return b;
   }
 
+  function buildPortNode(p, label) {
+    const safeHttp = Boolean(p.isHttp && p.url && (p.url.startsWith("http://") || p.url.startsWith("https://")));
+    if (safeHttp) {
+      const a = document.createElement("a");
+      a.className = "port-link";
+      a.href = p.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.title = "在浏览器打开 " + p.url;
+      a.textContent = "↗ " + label;
+      return a;
+    }
+    const copyVal = p.copyVal || ((p.hostIp || "127.0.0.1") + ":" + p.hostPort);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "port-link port-copy";
+    btn.title = "点击复制 " + copyVal;
+    btn.textContent = label;
+    btn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(copyVal);
+        showToast("已复制: " + copyVal);
+      } catch (_) {
+        showToast("地址: " + copyVal);
+      }
+    });
+    return btn;
+  }
+
   function renderContainers(list) {
     cachedContainers = list || [];
     const q = ($("containerFilter").value || "").trim().toLowerCase();
@@ -268,7 +297,7 @@
 
     const filtered = cachedContainers.filter((c) => {
       if (!q) return true;
-      return c.name.toLowerCase().includes(q) || c.image.toLowerCase().includes(q);
+      return c.name.toLowerCase().includes(q) || c.image.toLowerCase().includes(q) || (c.project || "").toLowerCase().includes(q);
     });
 
     if (filtered.length === 0) {
@@ -308,13 +337,7 @@
           const firstPort = String(p.hostPort || "").split("-")[0];
           const label = p.hostPort + "→" + p.containerPort;
           if (/^\d{1,5}$/.test(firstPort)) {
-            const a = document.createElement("a");
-            a.className = "port-link";
-            a.href = "http://127.0.0.1:" + encodeURIComponent(firstPort);
-            a.target = "_blank";
-            a.rel = "noopener noreferrer";
-            a.textContent = label;
-            tdPorts.appendChild(a);
+            tdPorts.appendChild(buildPortNode(p, label));
           } else {
             const span = document.createElement("span");
             span.className = "muted";
@@ -401,7 +424,29 @@
       tdStatus.appendChild(badge);
 
       const tdSvc = document.createElement("td");
-      tdSvc.textContent = (p.services && p.services.length > 0) ? p.services.join(", ") : "-";
+      const svcText = document.createElement("div");
+      svcText.textContent = (p.services && p.services.length > 0) ? p.services.join(", ") : "-";
+      tdSvc.appendChild(svcText);
+
+      const seenPorts = new Set();
+      const projPorts = [];
+      for (const c of cachedContainers) {
+        if (c.state !== "running" || !c.project || c.project.toLowerCase() !== p.name.toLowerCase()) continue;
+        for (const bp of c.bindings || []) {
+          const k = (bp.isHttp && bp.url) ? bp.url : (bp.copyVal || (bp.hostPort + "->" + bp.containerPort));
+          if (!k || seenPorts.has(k)) continue;
+          seenPorts.add(k);
+          projPorts.push(bp);
+        }
+      }
+      if (projPorts.length > 0) {
+        const epWrap = document.createElement("div");
+        epWrap.className = "compose-ports";
+        for (const bp of projPorts.slice(0, 6)) {
+          epWrap.appendChild(buildPortNode(bp, bp.hostPort + "→" + bp.containerPort));
+        }
+        tdSvc.appendChild(epWrap);
+      }
 
       const tdAct = document.createElement("td");
       const wrap = document.createElement("div");
@@ -409,6 +454,12 @@
       wrap.appendChild(makeBtn("Up", "btn-primary", () => streamPostSSE("/api/compose/action/stream", { workDir: p.workDir, project: p.name, action: "up" }, "Compose Up · " + p.name)));
       wrap.appendChild(makeBtn("Down", "btn-secondary", () => streamPostSSE("/api/compose/action/stream", { workDir: p.workDir, project: p.name, action: "down" }, "Compose Down · " + p.name)));
       wrap.appendChild(makeBtn("Pull", "btn-secondary", () => streamPostSSE("/api/compose/action/stream", { workDir: p.workDir, project: p.name, action: "pull" }, "Compose Pull · " + p.name)));
+      if (p.total > 0) {
+        wrap.appendChild(makeBtn("查看容器", "btn-secondary", () => {
+          $("containerFilter").value = p.name;
+          switchTab("containers");
+        }));
+      }
       if (p.configFile) {
         wrap.appendChild(makeBtn("编辑 YAML", "btn-secondary", () => openComposeEditor(p.configFile)));
       }
@@ -606,8 +657,11 @@
         applyTab = (res) => renderContainers(res.containers);
         break;
       case "compose":
-        tabReq = apiFetch("/api/compose");
-        applyTab = (res) => renderCompose(res.projects);
+        tabReq = Promise.all([apiFetch("/api/compose"), apiFetch("/api/containers")]);
+        applyTab = ([compRes, contRes]) => {
+          cachedContainers = (contRes && contRes.containers) || cachedContainers;
+          renderCompose(compRes.projects);
+        };
         break;
       case "images":
         tabReq = apiFetch("/api/images");
@@ -682,6 +736,7 @@
       $("composeRootsInput").value = (lastConfig.composeRoots || []).join("\n");
       $("backupDirInput").value = lastConfig.backupDir || "";
       $("listenAddrInput").value = lastConfig.listenAddr || "127.0.0.1:19876";
+      $("autoExitSelect").value = String(lastConfig.autoExitMinutes || 0);
 
       openModal("settingsModal");
     } catch (err) {
@@ -852,7 +907,8 @@
         dockerContext: lastConfig ? lastConfig.dockerContext : "",
         composeRoots,
         backupDir: $("backupDirInput").value.trim(),
-        listenAddr: $("listenAddrInput").value.trim()
+        listenAddr: $("listenAddrInput").value.trim(),
+        autoExitMinutes: Number($("autoExitSelect").value || 0)
       };
       try {
         const res = await apiFetch("/api/settings", {
@@ -961,6 +1017,15 @@
         modal.classList.add("is-hidden");
       }
     });
+
+    const sendHeartbeat = () => {
+      if (document.hidden) return;
+      apiFetch("/api/heartbeat", { method: "POST", body: "{}" }).catch(() => {});
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) sendHeartbeat();
+    });
+    window.setInterval(sendHeartbeat, 30000);
   }
 
   async function init() {

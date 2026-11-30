@@ -10,13 +10,27 @@ import (
 )
 
 func TestParsePortBindings(t *testing.T) {
-	raw := "0.0.0.0:8080->80/tcp, [::]:8080->80/tcp, 127.0.0.1:5432->5432/tcp"
+	raw := "0.0.0.0:8080->80/tcp, [::]:8080->80/tcp, 127.0.0.1:7860->7860/tcp, 127.0.0.1:8443->8443/tcp, 0.0.0.0:18443->443/tcp, 127.0.0.1:5432->5432/tcp, 127.0.0.1:13306->3306/tcp, 127.0.0.1:6379->6379/tcp"
 	got := ParsePortBindings(raw)
-	if len(got) != 2 {
-		t.Fatalf("expected 2 deduplicated bindings, got %+v", got)
+	if len(got) != 7 {
+		t.Fatalf("expected 7 deduplicated bindings, got %d (%+v)", len(got), got)
 	}
-	if got[0].HostPort != "8080" || got[1].HostPort != "5432" {
-		t.Fatalf("unexpected bindings: %+v", got)
+	if got[0].HostPort != "8080" || !got[0].IsHTTP || got[0].URL != "http://127.0.0.1:8080" {
+		t.Fatalf("unexpected http binding[0]: %+v", got[0])
+	}
+	if !got[1].IsHTTP || got[1].URL != "http://127.0.0.1:7860" {
+		t.Fatalf("unexpected webui binding[1]: %+v", got[1])
+	}
+	if !got[2].IsHTTP || got[2].URL != "https://127.0.0.1:8443" {
+		t.Fatalf("unexpected https binding[2]: %+v", got[2])
+	}
+	if !got[3].IsHTTP || got[3].URL != "https://127.0.0.1:18443" {
+		t.Fatalf("unexpected mapped https binding[3]: %+v", got[3])
+	}
+	for i := 4; i <= 6; i++ {
+		if got[i].IsHTTP || got[i].CopyVal == "" {
+			t.Fatalf("expected non-http db/cache binding[%d]: %+v", i, got[i])
+		}
 	}
 }
 

@@ -161,6 +161,8 @@ func main() {
 		}()
 	}
 
+	state.StartIdleWatchdog(ctx, !*noBrowser)
+
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("HTTP 服务异常退出: %v", err)
 	}
