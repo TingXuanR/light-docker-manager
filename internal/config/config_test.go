@@ -39,13 +39,26 @@ func TestConfigRoundTrip(t *testing.T) {
 	cfg.SelectedDistro = "Debian"
 	cfg.ComposeRoots = []string{"~/docker", "/opt/stacks"}
 	cfg.BackupDir = filepath.Join(tmp, "my-backups")
+	cfg.AutoExitMinutes = 15
+	cfg.AutoSleepMinutes = 30
 	if err := SaveTo(path, cfg); err != nil {
 		t.Fatalf("SaveTo failed: %v", err)
 	}
 
 	reloaded := LoadFrom(path)
-	if reloaded.SelectedDistro != "Debian" || len(reloaded.ComposeRoots) != 2 || reloaded.BackupDir != cfg.BackupDir {
+	if reloaded.SelectedDistro != "Debian" || len(reloaded.ComposeRoots) != 2 || reloaded.BackupDir != cfg.BackupDir || reloaded.AutoExitMinutes != 15 || reloaded.AutoSleepMinutes != 30 {
 		t.Fatalf("reloaded mismatch: %+v", reloaded)
+	}
+
+	for _, badLifecycle := range []AppConfig{
+		{ListenAddr: "127.0.0.1:19876", BackupDir: cfg.BackupDir, ComposeRoots: []string{"~/docker"}, AutoExitMinutes: -1},
+		{ListenAddr: "127.0.0.1:19876", BackupDir: cfg.BackupDir, ComposeRoots: []string{"~/docker"}, AutoExitMinutes: 2000},
+		{ListenAddr: "127.0.0.1:19876", BackupDir: cfg.BackupDir, ComposeRoots: []string{"~/docker"}, AutoSleepMinutes: 3},
+		{ListenAddr: "127.0.0.1:19876", BackupDir: cfg.BackupDir, ComposeRoots: []string{"~/docker"}, AutoSleepMinutes: -1},
+	} {
+		if err := SaveTo(path, badLifecycle); err == nil {
+			t.Fatalf("expected SaveTo to reject invalid lifecycle config %+v", badLifecycle)
+		}
 	}
 
 	entries, err := os.ReadDir(tmp)

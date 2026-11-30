@@ -494,6 +494,8 @@
       if (ov.appConfig) {
         $('cfg-backup-dir').value = ov.appConfig.backupDir || '';
         $('cfg-compose-roots').value = (ov.appConfig.composeRoots || ['~/docker']).join('\n');
+        if ($('cfg-auto-exit')) $('cfg-auto-exit').value = String(ov.appConfig.autoExitMinutes || 0);
+        if ($('cfg-auto-sleep')) $('cfg-auto-sleep').value = String(ov.appConfig.autoSleepMinutes || 0);
       }
       $('cfg-file-path').textContent = ov.configPath || '--';
       $('wslcfg-file-path').textContent = '重启 WSL 后生效';
@@ -534,7 +536,7 @@
       const isRun = c.state === 'running';
       if (state.containerFilter === 'running' && !isRun) return false;
       if (state.containerFilter === 'stopped' && isRun) return false;
-      if (q && !c.name.toLowerCase().includes(q) && !c.image.toLowerCase().includes(q)) return false;
+      if (q && !c.name.toLowerCase().includes(q) && !c.image.toLowerCase().includes(q) && !(c.project || '').toLowerCase().includes(q)) return false;
       return true;
     });
 
@@ -725,12 +727,71 @@
       tr.append(tdName, tdStat, tdPorts, tdAct);
       tb.appendChild(tr);
     }
+    if (state.compose.length > 0) {
+      renderCompose(state.compose);
+    }
+  }
+
+  function matchProjectContainers(p) {
+    const names = [p.composeName, p.name].filter(Boolean);
+    const exact = new Set(names);
+    const lower = new Set(names.map((n) => String(n).toLowerCase()));
+    return (state.containers || []).filter((c) => c.project && (exact.has(c.project) || lower.has(String(c.project).toLowerCase())));
+  }
+
+  function collectProjectEndpoints(matched) {
+    const seen = new Set();
+    const out = [];
+    for (const c of matched) {
+      if (c.state !== 'running') continue;
+      for (const port of c.ports || []) {
+        const key = port.isHttp && port.url ? port.url : port.copyVal;
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        out.push(port);
+      }
+    }
+    return out;
+  }
+
+  function buildPortPill(p) {
+    const portOnly = String(p.display || '').split('/')[0];
+    const safeHttp = Boolean(p.isHttp && p.url && (p.url.startsWith('http://') || p.url.startsWith('https://')));
+    if (safeHttp) {
+      const a = document.createElement('a');
+      a.className = 'port-pill web mono';
+      a.href = p.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.title = `在浏览器打开 ${p.url}`;
+      setPillIconLabel(a, ICO.ext, portOnly);
+      return a;
+    }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'port-pill mono';
+    b.title = `点击复制 ${p.copyVal}`;
+    setPillIconLabel(b, ICO.copy, portOnly);
+    b.addEventListener('click', () => {
+      navigator.clipboard?.writeText(p.copyVal);
+      b.classList.add('copied');
+      setPillIconLabel(b, ICO.check, '已复制');
+      setTimeout(() => {
+        b.classList.remove('copied');
+        setPillIconLabel(b, ICO.copy, portOnly);
+      }, 1200);
+    });
+    return b;
   }
 
   function renderCompose(list) {
     state.compose = list || [];
     updateNavBadge('nav-count-compose', state.compose.length);
-    const sig = JSON.stringify(state.compose);
+    const metaByProject = state.compose.map((p) => {
+      const matched = matchProjectContainers(p);
+      return { count: matched.length, endpoints: collectProjectEndpoints(matched) };
+    });
+    const sig = JSON.stringify({ compose: state.compose, meta: metaByProject });
     if (sig === state.sigCompose) return;
     state.sigCompose = sig;
 
@@ -738,7 +799,8 @@
     listEl.innerHTML = '';
     $('compose-empty').hidden = state.compose.length > 0;
 
-    for (const p of state.compose) {
+    state.compose.forEach((p, idx) => {
+      const meta = metaByProject[idx];
       const row = document.createElement('div');
       row.className = 'stack-row';
 
@@ -777,6 +839,20 @@
         : `${p.root}/${p.name}/${p.composeFile}`;
 
       text.append(titleRow, pathSub);
+      if (meta.endpoints.length > 0) {
+        const epRow = document.createElement('div');
+        epRow.className = 'stack-endpoints';
+        for (const ep of meta.endpoints.slice(0, 6)) {
+          epRow.appendChild(buildPortPill(ep));
+        }
+        if (meta.endpoints.length > 6) {
+          const more = document.createElement('span');
+          more.className = 'neutral-badge mono';
+          more.textContent = `+${meta.endpoints.length - 6}`;
+          epRow.appendChild(more);
+        }
+        text.appendChild(epRow);
+      }
       info.append(dot, text);
 
       const act = document.createElement('div');
@@ -788,11 +864,21 @@
       }
       act.appendChild(mkBtn('重启', 'btn btn-quiet btn-xs', () => runTaskStream(`Compose 重启: ${p.name}`, `/api/compose/${encodeURIComponent(p.id)}/stream/restart`)));
       act.appendChild(mkBtn('拉取', 'btn btn-quiet btn-xs', () => runTaskStream(`Compose 拉取: ${p.name}`, `/api/compose/${encodeURIComponent(p.id)}/stream/pull`)));
+      if (meta.count > 0) {
+        act.appendChild(mkBtn(`容器 (${meta.count})`, 'btn btn-quiet btn-xs', () => {
+          state.containerFilter = 'all';
+          state.containerSearch = p.composeName || p.name;
+          $('container-search').value = state.containerSearch;
+          document.querySelectorAll('#container-filter .seg').forEach((b) => b.classList.toggle('active', b.dataset.filter === 'all'));
+          renderContainers(state.containers);
+          switchView('containers');
+        }));
+      }
       act.appendChild(mkBtn(p.external ? '查看' : '配置', 'btn btn-quiet btn-xs', () => openComposeEditor(p.id)));
 
       row.append(info, act);
       listEl.appendChild(row);
-    }
+    });
   }
 
   function renderImages(imgs) {
@@ -1621,7 +1707,7 @@
 
       const launchViewTasks = () => {
         const tasks = [];
-        if (state.view === 'containers' || force) {
+        if (state.view === 'containers' || state.view === 'compose' || force) {
           tasks.push(api('/api/containers').then((list) => {
             if (seq === state.refreshSeq) renderContainers(list);
           }).catch(() => {}));
@@ -1971,6 +2057,8 @@
           body: JSON.stringify({
             backupDir: $('cfg-backup-dir').value.trim(),
             composeRoots: roots,
+            autoExitMinutes: Number($('cfg-auto-exit')?.value || 0),
+            autoSleepMinutes: Number($('cfg-auto-sleep')?.value || 0),
           }),
         });
         toast(res.message || '路径设置已保存');
@@ -2275,6 +2363,15 @@
         toast(err.message, 'err');
       }
     });
+
+    const sendHeartbeat = () => {
+      if (document.hidden || !$('auth-backdrop').hidden) return;
+      api('/api/heartbeat', { method: 'POST', body: '{}' }).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) sendHeartbeat();
+    });
+    setInterval(sendHeartbeat, 30000);
 
     setInterval(() => {
       if (document.hidden || !$('auth-backdrop').hidden || state.refreshInFlight || state.popoverOpen || state.busyActions > 0 || !$('editor-backdrop').hidden || !$('new-compose-backdrop').hidden || !$('settings-backdrop').hidden || !$('pull-backdrop').hidden || !$('run-container-backdrop').hidden || !$('export-backdrop').hidden || !$('restore-vol-backdrop').hidden) {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"light-docker-manager/internal/backup"
 	"light-docker-manager/internal/config"
@@ -25,14 +26,19 @@ var embeddedWeb embed.FS
 const maxConcurrentLogStreams = 6
 
 type State struct {
-	mu               sync.RWMutex
-	cfg              config.AppConfig
-	cfgPath          string
-	version          string
-	authToken        string
-	tokenHintPath    string
-	taskBusy         atomic.Bool
-	activeLogStreams atomic.Int32
+	mu                sync.RWMutex
+	cfg               config.AppConfig
+	cfgPath           string
+	version           string
+	authToken         string
+	tokenHintPath     string
+	taskBusy          atomic.Bool
+	activeLogStreams  atomic.Int32
+	lastActivityUnix  atomic.Int64
+	idleMu            sync.Mutex
+	zeroRunningSince  time.Time
+	zeroRunningDistro string
+	autoExitFired     atomic.Bool
 }
 
 func (s *State) SetAuthToken(token string) {
@@ -61,11 +67,13 @@ func (s *State) tryAcquireTask() (func(), bool) {
 }
 
 func NewState(cfg config.AppConfig, cfgPath, version string) *State {
-	return &State{
+	st := &State{
 		cfg:     cfg,
 		cfgPath: cfgPath,
 		version: version,
 	}
+	st.lastActivityUnix.Store(time.Now().Unix())
+	return st
 }
 
 func (s *State) snapshot() (config.AppConfig, string) {
@@ -150,6 +158,11 @@ func BuildHandler(st *State, listenAddr string, shutdownFn func()) http.Handler 
 		if shutdownFn != nil {
 			go shutdownFn()
 		}
+	})
+
+	mux.HandleFunc("POST /api/heartbeat", func(w http.ResponseWriter, r *http.Request) {
+		st.TouchActivity()
+		security.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 
 	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, r *http.Request) {
@@ -490,9 +503,11 @@ func BuildHandler(st *State, listenAddr string, shutdownFn func()) http.Handler 
 
 	mux.HandleFunc("PUT /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			BackupDir    *string         `json:"backupDir"`
-			ComposeRoots []string        `json:"composeRoots"`
-			WSLConfig    *wsl.WSLConfigT `json:"wslConfig"`
+			BackupDir        *string         `json:"backupDir"`
+			ComposeRoots     []string        `json:"composeRoots"`
+			WSLConfig        *wsl.WSLConfigT `json:"wslConfig"`
+			AutoExitMinutes  *int            `json:"autoExitMinutes"`
+			AutoSleepMinutes *int            `json:"autoSleepMinutes"`
 		}
 		if err := security.DecodeJSON(r, &body); err != nil {
 			security.WriteError(w, http.StatusBadRequest, "invalid json")
@@ -505,7 +520,7 @@ func BuildHandler(st *State, listenAddr string, shutdownFn func()) http.Handler 
 				return
 			}
 		}
-		if body.BackupDir != nil || body.ComposeRoots != nil {
+		if body.BackupDir != nil || body.ComposeRoots != nil || body.AutoExitMinutes != nil || body.AutoSleepMinutes != nil {
 			st.mu.Lock()
 			next := st.cfg
 			if body.BackupDir != nil {
@@ -513,6 +528,12 @@ func BuildHandler(st *State, listenAddr string, shutdownFn func()) http.Handler 
 			}
 			if body.ComposeRoots != nil {
 				next.ComposeRoots = body.ComposeRoots
+			}
+			if body.AutoExitMinutes != nil {
+				next.AutoExitMinutes = *body.AutoExitMinutes
+			}
+			if body.AutoSleepMinutes != nil {
+				next.AutoSleepMinutes = *body.AutoSleepMinutes
 			}
 			err := config.SaveTo(st.cfgPath, next)
 			if err == nil {
@@ -522,6 +543,9 @@ func BuildHandler(st *State, listenAddr string, shutdownFn func()) http.Handler 
 			if err != nil {
 				security.WriteError(w, http.StatusBadRequest, err.Error())
 				return
+			}
+			if body.AutoSleepMinutes != nil {
+				st.resetZeroRunningTimer()
 			}
 			docker.InvalidateDockerCaches("")
 		}
@@ -947,5 +971,12 @@ func BuildHandler(st *State, listenAddr string, shutdownFn func()) http.Handler 
 		fileSrv.ServeHTTP(w, r)
 	})
 
-	return security.MiddlewareWithToken(listenAddr, authToken, mux)
+	activityMux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" {
+			st.TouchActivity()
+		}
+		mux.ServeHTTP(w, r)
+	})
+
+	return security.MiddlewareWithToken(listenAddr, authToken, activityMux)
 }

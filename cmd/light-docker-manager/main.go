@@ -154,5 +154,7 @@ func main() {
 		}()
 	}
 
+	st.StartIdleWatchdog(baseCtx, !*noBrowser, shutdownFn)
+
 	_ = srv.Serve(ln)
 }

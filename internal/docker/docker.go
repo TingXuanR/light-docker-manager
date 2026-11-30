@@ -23,10 +23,11 @@ import (
 )
 
 type PortBinding struct {
-	Display string `json:"display"`
-	URL     string `json:"url,omitempty"`
-	CopyVal string `json:"copyVal"`
-	IsHTTP  bool   `json:"isHttp"`
+	Display       string `json:"display"`
+	URL           string `json:"url,omitempty"`
+	CopyVal       string `json:"copyVal"`
+	IsHTTP        bool   `json:"isHttp"`
+	ContainerPort string `json:"containerPort,omitempty"`
 }
 
 type ContainerInfo struct {
@@ -105,7 +106,7 @@ func ParsePortBindings(raw string) []PortBinding {
 		if len(m) != 5 {
 			continue
 		}
-		hostIP, hostPort, proto := m[1], m[2], m[4]
+		hostIP, hostPort, containerPort, proto := m[1], m[2], m[3], m[4]
 		if hostIP == "::" || hostIP == "[::]" {
 			continue
 		}
@@ -121,7 +122,7 @@ func ParsePortBindings(raw string) []PortBinding {
 			continue
 		}
 		seen[key] = true
-		scheme, isHTTP := httpSchemeForPort(hostPort)
+		scheme, isHTTP := httpSchemeForPort(hostPort, containerPort)
 		if proto != "tcp" || strings.Contains(hostPort, "-") {
 			isHTTP = false
 		}
@@ -130,23 +131,36 @@ func ParsePortBindings(raw string) []PortBinding {
 			url = scheme + "://" + displayHost + ":" + hostPort
 		}
 		out = append(out, PortBinding{
-			Display: hostPort + "/" + proto,
-			URL:     url,
-			CopyVal: displayHost + ":" + hostPort,
-			IsHTTP:  isHTTP,
+			Display:       hostPort + "/" + proto,
+			URL:           url,
+			CopyVal:       displayHost + ":" + hostPort,
+			IsHTTP:        isHTTP,
+			ContainerPort: containerPort,
 		})
 	}
 	return out
 }
 
-func httpSchemeForPort(p string) (string, bool) {
-	switch p {
-	case "443", "8443", "9443":
-		return "https", true
-	case "80", "2283", "3000", "3001", "5000", "5173", "8000", "8080", "8081", "8096", "9000", "9090", "19876":
-		return "http", true
+func httpSchemeForPort(hostPort, containerPort string) (string, bool) {
+	if hostPort == "" || strings.Contains(hostPort, "-") || strings.Contains(containerPort, "-") {
+		return "", false
 	}
-	return "", false
+	n, err := strconv.Atoi(hostPort)
+	if err != nil || n < 1 || n > 65535 {
+		return "", false
+	}
+	for _, p := range []string{containerPort, hostPort} {
+		switch p {
+		case "443", "4443", "7443", "8443", "9443":
+			return "https", true
+		case "20", "21", "22", "23", "25", "53", "110", "143", "465", "587", "993", "995",
+			"1080", "1081", "1433", "1521", "2181", "2375", "2376", "3306", "3307", "3389",
+			"4222", "5432", "5433", "5672", "6379", "6380", "9042", "9092", "11211",
+			"27017", "27018", "27019":
+			return "", false
+		}
+	}
+	return "http", true
 }
 
 func extractComposeProject(labels string) string {
@@ -1482,4 +1496,20 @@ func writeSSEFrame(buf *bytes.Buffer, event, data string) {
 		data = data[i+1:]
 	}
 	buf.WriteByte('\n')
+}
+
+// CountRunningContainers queries `docker ps -q` inside distro so idle sleep guards
+// can verify zero active containers before shutting down WSL.
+func CountRunningContainers(ctx context.Context, distro string) (int, error) {
+	out, err := wsl.RunDistro(ctx, distro, 5*time.Second, "docker", "ps", "-q")
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.TrimSpace(line) != "" {
+			count++
+		}
+	}
+	return count, nil
 }

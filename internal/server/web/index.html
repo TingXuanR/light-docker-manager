@@ -519,6 +519,33 @@
           <span>Compose 目录（每行一个）</span>
           <textarea class="yaml-editor paths-textarea" id="cfg-compose-roots" spellcheck="false" placeholder="~/docker&#10;/opt/stacks"></textarea>
         </label>
+        <div class="setup-card">
+          <div class="setup-card-head">
+            <strong>生命周期与省电</strong>
+          </div>
+          <label class="field">
+            <span>管理端空闲自动退出</span>
+            <select id="cfg-auto-exit" class="input">
+              <option value="0">关闭（手动退出）</option>
+              <option value="5">5 分钟</option>
+              <option value="15">15 分钟</option>
+              <option value="30">30 分钟</option>
+              <option value="60">60 分钟</option>
+            </select>
+            <span class="field-hint">关闭全部管理页面并空闲超时后仅退出本管理器，不影响运行中的容器与 WSL。</span>
+          </label>
+          <label class="field">
+            <span>无容器时自动休眠 WSL</span>
+            <select id="cfg-auto-sleep" class="input">
+              <option value="0">关闭（有常驻容器时推荐关闭）</option>
+              <option value="10">10 分钟</option>
+              <option value="30">30 分钟</option>
+              <option value="60">60 分钟</option>
+              <option value="120">120 分钟</option>
+            </select>
+            <span class="field-hint">仅当运行中容器数为 0 且持续空闲满设定时间才会休眠释放内存；只要有任意容器运行，绝不会休眠。</span>
+          </label>
+        </div>
         <div class="settings-foot">
           <button type="submit" class="btn btn-primary">保存</button>
         </div>

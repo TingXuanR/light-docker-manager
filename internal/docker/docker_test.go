@@ -154,6 +154,26 @@ func TestParsePortBindings(t *testing.T) {
 	if ports[5].IsHTTP || ports[5].CopyVal != "127.0.0.1:6881-6889" {
 		t.Fatalf("unexpected port range port[5]: %+v", ports[5])
 	}
+
+	smart := ParsePortBindings("0.0.0.0:7860->7860/tcp, 0.0.0.0:18080->80/tcp, 0.0.0.0:18443->443/tcp, 127.0.0.1:13306->3306/tcp, 127.0.0.1:15432->5432/tcp")
+	if len(smart) != 5 {
+		t.Fatalf("expected 5 smart ports, got %d (%+v)", len(smart), smart)
+	}
+	if !smart[0].IsHTTP || smart[0].URL != "http://127.0.0.1:7860" {
+		t.Fatalf("expected 7860->7860 as http, got %+v", smart[0])
+	}
+	if !smart[1].IsHTTP || smart[1].URL != "http://127.0.0.1:18080" {
+		t.Fatalf("expected 18080->80 as http, got %+v", smart[1])
+	}
+	if !smart[2].IsHTTP || smart[2].URL != "https://127.0.0.1:18443" {
+		t.Fatalf("expected 18443->443 as https, got %+v", smart[2])
+	}
+	if smart[3].IsHTTP || smart[3].CopyVal != "127.0.0.1:13306" {
+		t.Fatalf("expected 13306->3306 as non-http db port, got %+v", smart[3])
+	}
+	if smart[4].IsHTTP || smart[4].CopyVal != "127.0.0.1:15432" {
+		t.Fatalf("expected 15432->5432 as non-http db port, got %+v", smart[4])
+	}
 }
 
 func TestSafeComposeFilePathAndExternalMerge(t *testing.T) {

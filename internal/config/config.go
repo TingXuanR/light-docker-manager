@@ -17,10 +17,12 @@ import (
 const MaxComposeRoots = 16
 
 type AppConfig struct {
-	SelectedDistro string   `json:"selectedDistro"`
-	ComposeRoots   []string `json:"composeRoots"`
-	BackupDir      string   `json:"backupDir"`
-	ListenAddr     string   `json:"listenAddr"`
+	SelectedDistro   string   `json:"selectedDistro"`
+	ComposeRoots     []string `json:"composeRoots"`
+	BackupDir        string   `json:"backupDir"`
+	ListenAddr       string   `json:"listenAddr"`
+	AutoExitMinutes  int      `json:"autoExitMinutes"`
+	AutoSleepMinutes int      `json:"autoSleepMinutes"`
 }
 
 type HostHardware struct {
@@ -203,6 +205,9 @@ func WriteFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
 }
 
 func SaveTo(cfgPath string, cfg AppConfig) error {
+	if err := validateLifecycleConfig(cfg); err != nil {
+		return err
+	}
 	def := DefaultAppConfig(cfgPath)
 	normalizeConfig(&cfg, def)
 	if err := ValidateAppConfig(cfg); err != nil {
@@ -216,6 +221,16 @@ func SaveTo(cfgPath string, cfg AppConfig) error {
 	return WriteFileAtomic(cfgPath, b, 0644)
 }
 
+func validateLifecycleConfig(cfg AppConfig) error {
+	if cfg.AutoExitMinutes < 0 || cfg.AutoExitMinutes > 1440 {
+		return errors.New("管理端自动退出时间需为 0（关闭）或 1–1440 分钟")
+	}
+	if cfg.AutoSleepMinutes < 0 || (cfg.AutoSleepMinutes > 0 && cfg.AutoSleepMinutes < 5) || cfg.AutoSleepMinutes > 1440 {
+		return errors.New("WSL 自动休眠时间需为 0（关闭）或 5–1440 分钟")
+	}
+	return nil
+}
+
 func normalizeConfig(cfg *AppConfig, def AppConfig) {
 	cfg.SelectedDistro = strings.TrimSpace(cfg.SelectedDistro)
 	cfg.BackupDir = strings.TrimSpace(cfg.BackupDir)
@@ -227,6 +242,12 @@ func normalizeConfig(cfg *AppConfig, def AppConfig) {
 		cfg.ListenAddr = def.ListenAddr
 	} else if _, _, ok := security.IsLoopbackListenAddr(cfg.ListenAddr); !ok {
 		cfg.ListenAddr = def.ListenAddr
+	}
+	if cfg.AutoExitMinutes < 0 || cfg.AutoExitMinutes > 1440 {
+		cfg.AutoExitMinutes = 0
+	}
+	if cfg.AutoSleepMinutes < 0 || (cfg.AutoSleepMinutes > 0 && cfg.AutoSleepMinutes < 5) || cfg.AutoSleepMinutes > 1440 {
+		cfg.AutoSleepMinutes = 0
 	}
 	var cleaned []string
 	seen := map[string]bool{}
@@ -265,7 +286,7 @@ func ValidateAppConfig(cfg AppConfig) error {
 			return errors.New("Compose 目录必须是有效的 Linux 路径（以 ~ 或 / 开头）: " + r)
 		}
 	}
-	return nil
+	return validateLifecycleConfig(cfg)
 }
 
 func WSLConfigPath() (string, error) {
