@@ -732,7 +732,10 @@
         $("settingsOrbstackTip").textContent = "未检测到容器后端；推荐安装轻量级 OrbStack（brew install --cask orbstack 或访问 orbstack.dev）替代笨重的 Docker Desktop。";
       }
 
-      $("mirrorsInput").value = (lastSetupStatus.mirrors || []).join("\n");
+      const activeMirrors = lastSetupStatus.mirrors || [];
+      $("mirrorsInput").value = activeMirrors.length > 0
+        ? activeMirrors.join("\n")
+        : (mirrorPresets.join("\n") || "https://docker.m.daocloud.io");
       $("composeRootsInput").value = (lastConfig.composeRoots || []).join("\n");
       $("backupDirInput").value = lastConfig.backupDir || "";
       $("listenAddrInput").value = lastConfig.listenAddr || "127.0.0.1:19876";

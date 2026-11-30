@@ -42,10 +42,9 @@ type RunContainerSpec struct {
 	Cmd     []string          `json:"cmd"`
 }
 
-// DefaultAliyunMirrorPresets returns recommended public HTTPS registry mirror candidates.
+// DefaultAliyunMirrorPresets returns the default public HTTPS registry mirror preset.
 var DefaultAliyunMirrorPresets = []string{
 	"https://docker.m.daocloud.io",
-	"https://docker.1ms.run",
 }
 
 func resolveDaemonConfigPaths(activeCtx string) (primary string, allTargets []string) {
