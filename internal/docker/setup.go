@@ -17,6 +17,9 @@ import (
 	"light-docker-manager/internal/wsl"
 )
 
+// DefaultRegistryMirror is the default public HTTPS registry mirror used when none is specified.
+const DefaultRegistryMirror = "https://docker.m.daocloud.io"
+
 type SetupStatus struct {
 	WSLPlatformReady  bool               `json:"wslPlatformReady"`
 	WSLPlatformDetail string             `json:"wslPlatformDetail"`
@@ -859,6 +862,9 @@ func StreamInstallDocker(w http.ResponseWriter, r *http.Request, distro, mirrorS
 	if err != nil {
 		security.WriteError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if mirrorSource == "aliyun" && len(mirrors) == 0 {
+		mirrors = []string{DefaultRegistryMirror}
 	}
 
 	// Ensure selected distro is running before piping installation script.

@@ -338,4 +338,13 @@ func TestHardenedSetupScriptsAndMirrorDeduplication(t *testing.T) {
 	if len(mirrors) != 2 || mirrors[0] != "https://abc12345.mirror.aliyuncs.com" || mirrors[1] != "https://docker.m.daocloud.io" {
 		t.Fatalf("unexpected normalized mirror list: %#v", mirrors)
 	}
+
+	defMirrors, err := NormalizeMirrorList([]string{DefaultRegistryMirror})
+	if err != nil || len(defMirrors) != 1 || defMirrors[0] != "https://docker.m.daocloud.io" {
+		t.Fatalf("expected DefaultRegistryMirror to normalize cleanly, got %#v err=%v", defMirrors, err)
+	}
+	merged, err := MergeDaemonJSONMirrors([]byte(`{"features":{"containerd-snapshotter":true},"runtimes":{"nvidia":{"path":"nvidia-container-runtime"}}}`), defMirrors, true, false)
+	if err != nil || !strings.Contains(string(merged), `"https://docker.m.daocloud.io"`) || !strings.Contains(string(merged), `"nvidia"`) {
+		t.Fatalf("expected MergeDaemonJSONMirrors to preserve runtimes & add DefaultRegistryMirror, got %s err=%v", string(merged), err)
+	}
 }

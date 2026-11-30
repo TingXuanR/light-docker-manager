@@ -1,5 +1,6 @@
 (() => {
   const XHR = { 'X-Requested-With': 'light-docker-manager' };
+  const DEFAULT_REGISTRY_MIRROR = 'https://docker.m.daocloud.io';
   const $ = (id) => document.getElementById(id);
 
   const ICO = {
@@ -37,6 +38,7 @@
     volumeSearch: '',
     backupKind: 'images',
     autoWslLoc: false,
+    mirrorsClearedByUser: false,
     authToken: '',
     overview: null,
     containers: [],
@@ -1551,7 +1553,10 @@
   async function triggerInstallDocker() {
     const mirrorSource = $('install-docker-mirror').value || 'aliyun';
     const switchApt = $('install-switch-apt').checked;
-    const mirrors = collectMirrorList($('install-acr-mirror').value, '');
+    let mirrors = collectMirrorList($('install-acr-mirror').value, '');
+    if (mirrorSource === 'aliyun' && mirrors.length === 0) {
+      mirrors = [DEFAULT_REGISTRY_MIRROR];
+    }
     $('settings-backdrop').hidden = true;
     await runTaskStream(
       `安装 Docker Engine (${mirrorSource === 'aliyun' ? '阿里云源' : '官方源'})`,
@@ -1575,14 +1580,18 @@
       const activeEl = document.activeElement;
       if (force || (activeEl !== $('mirror-aliyun-input') && activeEl !== $('mirror-custom-textarea'))) {
         $('mirror-aliyun-input').value = aliyunMirror;
-        $('mirror-custom-textarea').value = otherMirrors.join('\n');
+        if (mirrors.length === 0 && !state.mirrorsClearedByUser) {
+          $('mirror-custom-textarea').value = DEFAULT_REGISTRY_MIRROR;
+        } else {
+          $('mirror-custom-textarea').value = otherMirrors.join('\n');
+        }
       }
       if (aliyunMirror && !$('install-acr-mirror').value.trim()) {
         $('install-acr-mirror').value = aliyunMirror;
       }
       $('mirror-status-hint').textContent = mirrors.length
         ? `已启用 ${mirrors.length} 个加速源`
-        : '未配置加速源';
+        : (state.mirrorsClearedByUser ? '未配置加速源' : '未配置加速源（已预填默认 DaoCloud，点击保存生效）');
       $('btn-install-docker').textContent = st.dockerInstalled ? '重装 / 修复 Docker' : '安装 Docker';
 
       const onlineDL = $('online-distros-datalist');
@@ -1991,6 +2000,7 @@
             body: JSON.stringify({ mirrors }),
           });
           toast(res.message || '镜像加速源已保存');
+          state.mirrorsClearedByUser = false;
           await refreshAll(true);
           loadSetupStatus();
         } catch (e) { toast(e.message, 'err'); }
@@ -2043,6 +2053,7 @@
       });
     });
     $('btn-clear-mirrors').addEventListener('click', () => {
+      state.mirrorsClearedByUser = true;
       $('mirror-aliyun-input').value = '';
       $('mirror-custom-textarea').value = '';
       $('mirror-aliyun-input').focus();

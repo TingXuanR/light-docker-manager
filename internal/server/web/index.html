@@ -429,7 +429,7 @@
           <span>自定义加速源（每行一个）</span>
           <textarea class="yaml-editor setup-textarea" id="mirror-custom-textarea" spellcheck="false" placeholder="https://docker.m.daocloud.io"></textarea>
           <div class="preset-bar">
-            <button type="button" class="preset-chip" data-mirror-add="https://docker.m.daocloud.io">+ DaoCloud</button>
+            <button type="button" class="preset-chip" data-mirror-add="https://docker.m.daocloud.io">+ DaoCloud（默认）</button>
             <button type="button" class="preset-chip" data-mirror-add="https://docker.1ms.run">+ 毫秒镜像</button>
             <button type="button" class="preset-chip" id="btn-clear-mirrors">清空</button>
           </div>
@@ -470,8 +470,8 @@
             <span>同步切换 APT 阿里云源</span>
           </label>
           <label class="field">
-            <span>加速地址（可选）</span>
-            <input type="text" class="input input-sm mono" id="install-acr-mirror" placeholder="https://xxxx.mirror.aliyuncs.com 或 ID" />
+            <span>镜像加速地址（留空默认 DaoCloud）</span>
+            <input type="text" class="input input-sm mono" id="install-acr-mirror" placeholder="默认 https://docker.m.daocloud.io（可填阿里云 ACR 地址）" />
           </label>
           <div class="setup-actions">
             <button type="button" class="btn btn-primary btn-sm" id="btn-install-docker">安装 Docker</button>
