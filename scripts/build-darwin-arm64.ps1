@@ -26,6 +26,10 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
     if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax check failed" }
 }
 
+if ((Get-Content -Raw "scripts/build-macos.sh") -notmatch '<key>LSUIElement</key>') {
+    throw "scripts/build-macos.sh Info.plist must include <key>LSUIElement</key> to avoid endless Dock icon bounce"
+}
+
 Write-Host "==> 2. Checking for Windows/WSL leftovers & personal path leaks..." -ForegroundColor Cyan
 $tracked = git ls-files --cached --others --exclude-standard | Where-Object { $_ -ne "scripts/build-darwin-arm64.ps1" }
 foreach ($file in $tracked) {
@@ -41,12 +45,21 @@ foreach ($file in $tracked) {
     }
 }
 
-Write-Host "==> 3. Running host tests (go vet & go test -race)..." -ForegroundColor Cyan
+Write-Host "==> 3. Running host tests (go vet & go test)..." -ForegroundColor Cyan
 go vet ./...
 if ($LASTEXITCODE -ne 0) { throw "go vet failed" }
 
-go test -race -count=1 ./...
-if ($LASTEXITCODE -ne 0) { throw "go test -race failed" }
+if (Get-Command gcc -ErrorAction SilentlyContinue) {
+    $env:CGO_ENABLED = "1"
+    go test -race -count=1 ./...
+    $rc = $LASTEXITCODE
+    Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
+    if ($rc -ne 0) { throw "go test -race failed" }
+} else {
+    Write-Warning "gcc not found; running host tests without -race (GitHub Actions macos-latest runs -race)"
+    go test -count=1 ./...
+    if ($LASTEXITCODE -ne 0) { throw "go test failed" }
+}
 
 Write-Host "==> 4. Cross-compiling for macOS Apple Silicon (darwin/arm64)..." -ForegroundColor Cyan
 $env:GOOS = "darwin"
@@ -114,6 +127,8 @@ $plist = @"
   <string>APPL</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
+  <key>LSUIElement</key>
+  <true/>
   <key>LSArchitecturePriority</key>
   <array>
     <string>arm64</string>

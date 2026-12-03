@@ -56,6 +56,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <string>APPL</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
+  <key>LSUIElement</key>
+  <true/>
   <key>LSArchitecturePriority</key>
   <array>
     <string>arm64</string>

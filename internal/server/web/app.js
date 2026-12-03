@@ -30,9 +30,33 @@
   let activeEventSource = null;
   let activeStreamAbort = null;
   let refreshSeq = 0;
+  let shuttingDown = false;
+  let heartbeatTimerId = 0;
 
   function $(id) {
     return document.getElementById(id);
+  }
+
+  function attemptCloseWindow() {
+    try { window.open("", "_self"); } catch (_) {}
+    try { window.close(); } catch (_) {}
+  }
+
+  function enterShutdownState() {
+    shuttingDown = true;
+    if (heartbeatTimerId) {
+      window.clearInterval(heartbeatTimerId);
+      heartbeatTimerId = 0;
+    }
+    closeStreamModal();
+    for (const modal of document.querySelectorAll(".modal:not(.is-hidden)")) {
+      modal.classList.add("is-hidden");
+    }
+    if ($("appShell")) $("appShell").classList.add("is-hidden");
+    if ($("shutdownOverlay")) $("shutdownOverlay").classList.remove("is-hidden");
+    document.title = "已退出 · Light Docker Manager";
+    attemptCloseWindow();
+    window.setTimeout(attemptCloseWindow, 120);
   }
 
   function bootstrapToken() {
@@ -646,6 +670,7 @@
   }
 
   async function refreshActiveTab(force = false) {
+    if (shuttingDown) return;
     const seq = ++refreshSeq;
     const ovReq = apiFetch("/api/overview" + (force ? "?refresh=1" : ""));
     let tabReq = null;
@@ -843,13 +868,11 @@
 
     $("shutdownBtn").addEventListener("click", async () => {
       if (!window.confirm("确认退出本地 Light Docker Manager 服务？")) return;
-      try {
-        await apiFetch("/api/manager/shutdown", { method: "POST" });
-        showToast("服务已停止，可关闭此标签页");
-      } catch (err) {
-        showToast(err.message, true);
-      }
+      await apiFetch("/api/manager/shutdown", { method: "POST" }).catch(() => {});
+      enterShutdownState();
     });
+
+    $("closeTabBtn").addEventListener("click", attemptCloseWindow);
 
     $("containerFilter").addEventListener("input", () => renderContainers(cachedContainers));
 
@@ -1022,13 +1045,13 @@
     });
 
     const sendHeartbeat = () => {
-      if (document.hidden) return;
+      if (shuttingDown || document.hidden) return;
       apiFetch("/api/heartbeat", { method: "POST", body: "{}" }).catch(() => {});
     };
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) sendHeartbeat();
+      if (!shuttingDown && !document.hidden) sendHeartbeat();
     });
-    window.setInterval(sendHeartbeat, 30000);
+    heartbeatTimerId = window.setInterval(sendHeartbeat, 30000);
   }
 
   async function init() {
