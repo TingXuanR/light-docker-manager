@@ -612,6 +612,35 @@ html, body {
   .menu-anchor.open [data-tip]::after { display: none; }
 }
 
+/* SHUTDOWN FALLBACK SCREEN */
+.shutdown-overlay {
+  position: fixed; inset: 0; z-index: 65;
+  display: grid; place-items: center; padding: 24px;
+  background: var(--bg);
+}
+.shutdown-card {
+  width: 100%; max-width: 400px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 26px 24px; text-align: center;
+  box-shadow: var(--pop-shadow);
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  animation: modalIn 180ms var(--ease-out);
+}
+.shutdown-card h2 { margin: 2px 0 0; font-size: 16.5px; font-weight: 600; color: var(--text); }
+.shutdown-mark {
+  width: 38px; height: 38px; border-radius: 999px;
+  background: var(--green-soft); color: var(--green);
+  display: grid; place-items: center;
+}
+.shutdown-mark svg { width: 19px; height: 19px; }
+.shutdown-desc { margin: 0 0 4px; font-size: 13px; color: var(--text-2); line-height: 1.55; }
+.kbd-inline {
+  display: inline-block; padding: 1px 6px; border-radius: 5px;
+  background: var(--surface-2); border: 1px solid var(--border-strong);
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-size: 11.5px; color: var(--text);
+}
+
 /* TOAST */
 .toaster { position: fixed; right: 22px; bottom: 22px; z-index: 70; display: flex; flex-direction: column; gap: 8px; }
 .toast {
@@ -639,7 +668,7 @@ html, body {
 @keyframes spin { to { transform: rotate(360deg); } }
 
 @media (prefers-reduced-motion: reduce) {
-  .drawer, .modal, .popover, .toast { animation: none !important; }
+  .drawer, .modal, .popover, .toast, .shutdown-card { animation: none !important; }
   [data-tip]::after, .btn:active, .icon-btn:active, .tab-btn:active, .seg:active, .pop-item:active, .preset-chip:active, .port-pill:active, .toast:active, .vital-link:active {
     transform: none !important;
   }

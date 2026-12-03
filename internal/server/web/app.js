@@ -74,7 +74,40 @@
     confirmAction: null,
     popoverOpen: false,
     toastHovered: false,
+    shuttingDown: false,
+    heartbeatTimerId: null,
+    refreshTimerId: null,
   };
+
+  function attemptCloseWindow() {
+    try { window.open('', '_self'); } catch {}
+    try { window.close(); } catch {}
+  }
+
+  function enterShutdownState() {
+    state.shuttingDown = true;
+    if (state.heartbeatTimerId) {
+      clearInterval(state.heartbeatTimerId);
+      state.heartbeatTimerId = null;
+    }
+    if (state.refreshTimerId) {
+      clearInterval(state.refreshTimerId);
+      state.refreshTimerId = null;
+    }
+    if (state.statsWarmupTimer) {
+      clearTimeout(state.statsWarmupTimer);
+      state.statsWarmupTimer = null;
+    }
+    closeLogsDrawer();
+    closeAllPopovers();
+    ['editor-backdrop', 'new-compose-backdrop', 'settings-backdrop', 'pull-backdrop', 'run-container-backdrop', 'export-backdrop', 'restore-vol-backdrop', 'auth-backdrop', 'confirm-backdrop'].forEach((id) => {
+      if ($(id)) $(id).hidden = true;
+    });
+    document.title = '已退出 · Light Docker Manager';
+    attemptCloseWindow();
+    if ($('shutdown-overlay')) $('shutdown-overlay').hidden = false;
+    setTimeout(attemptCloseWindow, 120);
+  }
 
   function toast(msg, type = 'ok') {
     const el = document.createElement('div');
@@ -1703,6 +1736,7 @@
   }
 
   async function refreshAll(force = false) {
+    if (state.shuttingDown) return;
     const seq = ++state.refreshSeq;
     state.refreshInFlight = true;
     try {
@@ -1952,8 +1986,8 @@
             '退出管理器',
             '仅关闭本地管理页面服务，WSL 与后台容器会继续运行。确认退出？',
             async () => {
-              await api('/api/manager/shutdown', { method: 'POST' });
-              toast('管理器已关闭');
+              await api('/api/manager/shutdown', { method: 'POST' }).catch(() => {});
+              enterShutdownState();
             }
           );
         }
@@ -2375,17 +2409,21 @@
       }
     });
 
+    if ($('btn-close-tab')) {
+      $('btn-close-tab').addEventListener('click', attemptCloseWindow);
+    }
+
     const sendHeartbeat = () => {
-      if (document.hidden || !$('auth-backdrop').hidden) return;
+      if (state.shuttingDown || document.hidden || !$('auth-backdrop').hidden) return;
       api('/api/heartbeat', { method: 'POST', body: '{}' }).catch(() => {});
     };
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) sendHeartbeat();
+      if (!state.shuttingDown && !document.hidden) sendHeartbeat();
     });
-    setInterval(sendHeartbeat, 30000);
+    state.heartbeatTimerId = setInterval(sendHeartbeat, 30000);
 
-    setInterval(() => {
-      if (document.hidden || !$('auth-backdrop').hidden || state.refreshInFlight || state.popoverOpen || state.busyActions > 0 || !$('editor-backdrop').hidden || !$('new-compose-backdrop').hidden || !$('settings-backdrop').hidden || !$('pull-backdrop').hidden || !$('run-container-backdrop').hidden || !$('export-backdrop').hidden || !$('restore-vol-backdrop').hidden) {
+    state.refreshTimerId = setInterval(() => {
+      if (state.shuttingDown || document.hidden || !$('auth-backdrop').hidden || state.refreshInFlight || state.popoverOpen || state.busyActions > 0 || !$('editor-backdrop').hidden || !$('new-compose-backdrop').hidden || !$('settings-backdrop').hidden || !$('pull-backdrop').hidden || !$('run-container-backdrop').hidden || !$('export-backdrop').hidden || !$('restore-vol-backdrop').hidden) {
         return;
       }
       refreshAll();

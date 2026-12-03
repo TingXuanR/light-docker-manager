@@ -797,6 +797,17 @@
     </div>
   </div>
 
+  <div class="shutdown-overlay" id="shutdown-overlay" hidden role="status" aria-live="polite">
+    <div class="shutdown-card">
+      <div class="shutdown-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+      </div>
+      <h2>本地管理服务已退出</h2>
+      <p class="shutdown-desc">WSL 与运行中的容器不受影响，仍会继续运行。若浏览器安全策略阻止自动关闭，请按 <kbd class="kbd-inline">Ctrl+W</kbd> 关闭此标签页。</p>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-close-tab">尝试关闭页面</button>
+    </div>
+  </div>
+
   <div class="toaster" id="toaster"></div>
   <script src="/app.js"></script>
 </body>
