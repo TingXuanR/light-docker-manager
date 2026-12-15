@@ -34,8 +34,11 @@ if (Get-Command windres -ErrorAction SilentlyContinue) {
         Remove-Item $tmpRc -Force -ErrorAction SilentlyContinue
     }
 } else {
-    Write-Warning "windres not found; building without embedded icon resource."
-    if (Test-Path $syso) { Remove-Item $syso -Force }
+    if (Test-Path $syso) {
+        Write-Warning "windres not found; reusing existing embedded icon resource ($syso)."
+    } else {
+        Write-Warning "windres not found; building without embedded icon resource."
+    }
 }
 
 if (-not $SkipTests) {

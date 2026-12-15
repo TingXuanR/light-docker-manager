@@ -1095,18 +1095,24 @@ func GetOverviewWithOptions(ctx context.Context, preferredDistro string, force b
 	return ov
 }
 
+const (
+	winCreateNoWindow        = 0x08000000
+	winCreateNewProcessGroup = 0x00000200
+	winCreateBreakawayJob    = 0x01000000
+)
+
+func keepAliveCreationFlagAttempts() []uint32 {
+	// Never combine CREATE_NO_WINDOW with DETACHED_PROCESS: Win32 ignores CREATE_NO_WINDOW
+	// when both are set, allowing child processes like Program Files\WSL\wsl.exe to show a console.
+	baseFlags := uint32(winCreateNoWindow | winCreateNewProcessGroup)
+	return []uint32{baseFlags | winCreateBreakawayJob, baseFlags}
+}
+
 func spawnDetachedKeepAlive(distro string) (int, error) {
-	const (
-		createNoWindow        = 0x08000000
-		detachedProcess       = 0x00000008
-		createNewProcessGroup = 0x00000200
-		createBreakawayJob    = 0x01000000
-	)
-	baseFlags := uint32(createNoWindow | detachedProcess | createNewProcessGroup)
 	args := []string{"-d", distro, "--exec", "/bin/sleep", "infinity"}
 	wslExe := System32Exe("wsl.exe")
 
-	for _, flags := range []uint32{baseFlags | createBreakawayJob, baseFlags} {
+	for _, flags := range keepAliveCreationFlagAttempts() {
 		cmd := exec.Command(wslExe, args...)
 		cmd.Env = append(os.Environ(), "WSL_UTF8=1")
 		cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -1131,14 +1137,12 @@ func StartDistro(ctx context.Context, distro string) (string, error) {
 
 	InvalidateCaches(distro)
 	wm := getWindowsProcessMetrics(ctx, distro, true)
-	pids := wm.KeepAlivePIDs
-	if len(pids) > 1 {
-		for _, dup := range pids[1:] {
-			if p, err := os.FindProcess(dup); err == nil {
-				_ = p.Kill()
-			}
+	pids, dupPIDs := splitDuplicateKeepAlivePIDs(wm.KeepAlivePIDs, wm.WSLParentPIDs)
+	for _, dup := range dupPIDs {
+		if p, err := os.FindProcess(dup); err == nil {
+			_ = p.Kill()
 		}
-		pids = pids[:1]
+		forgetKeepAlivePID(dup)
 	}
 	if len(pids) == 0 {
 		pid, err := spawnDetachedKeepAlive(distro)

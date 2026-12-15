@@ -303,6 +303,10 @@ func BuildHandler(st *State, listenAddr string, shutdownFn func()) http.Handler 
 		}
 		defer release()
 		distro, _ := st.activeDistro(r.Context())
+		if distro == "" {
+			security.WriteError(w, http.StatusBadRequest, "未检测到可用的 WSL 发行版")
+			return
+		}
 		out, err := wsl.RestartDockerService(r.Context(), distro)
 		if err != nil {
 			security.WriteError(w, http.StatusInternalServerError, err.Error())
@@ -314,6 +318,10 @@ func BuildHandler(st *State, listenAddr string, shutdownFn func()) http.Handler 
 
 	mux.HandleFunc("POST /api/wsl/drop-cache", func(w http.ResponseWriter, r *http.Request) {
 		distro, _ := st.activeDistro(r.Context())
+		if distro == "" {
+			security.WriteError(w, http.StatusBadRequest, "未检测到可用的 WSL 发行版")
+			return
+		}
 		out, err := wsl.DropLinuxPageCache(r.Context(), distro)
 		if err != nil {
 			security.WriteError(w, http.StatusInternalServerError, err.Error())

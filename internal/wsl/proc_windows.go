@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -52,8 +53,9 @@ type systemProcessInformation struct {
 }
 
 type winMetrics struct {
-	VmmemMB       float64 `json:"vmmemMb"`
-	KeepAlivePIDs []int   `json:"keepAlivePids"`
+	VmmemMB       float64     `json:"vmmemMb"`
+	KeepAlivePIDs []int       `json:"keepAlivePids"`
+	WSLParentPIDs map[int]int `json:"-"`
 }
 
 var (
@@ -70,6 +72,16 @@ func registerKeepAlivePID(pid int, distro string) {
 	keepAliveMu.Lock()
 	knownKeepAlive[pid] = distro
 	inspectedWSLPIDs[pid] = true
+	keepAliveMu.Unlock()
+}
+
+func forgetKeepAlivePID(pid int) {
+	if pid <= 0 {
+		return
+	}
+	keepAliveMu.Lock()
+	delete(knownKeepAlive, pid)
+	delete(inspectedWSLPIDs, pid)
 	keepAliveMu.Unlock()
 }
 
@@ -107,7 +119,7 @@ var procBufPool = sync.Pool{
 	},
 }
 
-func snapshotSystemProcesses() (vmmemMB float64, liveWSLPIDs map[int]bool, ok bool) {
+func snapshotSystemProcesses() (vmmemMB float64, liveWSLPIDs map[int]bool, wslParents map[int]int, ok bool) {
 	const maxBufSize = uint32(16 * 1024 * 1024)
 
 	bp := procBufPool.Get().(*[]byte)
@@ -152,13 +164,14 @@ func snapshotSystemProcesses() (vmmemMB float64, liveWSLPIDs map[int]bool, ok bo
 			}
 			continue
 		}
-		return 0, nil, false
+		return 0, nil, nil, false
 	}
 	if !queried || len(buf) == 0 {
-		return 0, nil, false
+		return 0, nil, nil, false
 	}
 
 	liveWSLPIDs = map[int]bool{}
+	wslParents = map[int]int{}
 	var vmmemBytes uint64
 	offset := uintptr(0)
 	baseAddr := uintptr(unsafe.Pointer(&buf[0]))
@@ -182,6 +195,9 @@ func snapshotSystemProcesses() (vmmemMB float64, liveWSLPIDs map[int]bool, ok bo
 		case "wsl.exe", "wsl":
 			if pid := int(entry.UniqueProcessID); pid > 0 {
 				liveWSLPIDs[pid] = true
+				if ppid := int(entry.InheritedFromUniqueProcessID); ppid > 0 {
+					wslParents[pid] = ppid
+				}
 			}
 		}
 		if entry.NextEntryOffset == 0 {
@@ -194,7 +210,7 @@ func snapshotSystemProcesses() (vmmemMB float64, liveWSLPIDs map[int]bool, ok bo
 		offset = next
 	}
 
-	return round1(float64(vmmemBytes) / (1024 * 1024)), liveWSLPIDs, true
+	return round1(float64(vmmemBytes) / (1024 * 1024)), liveWSLPIDs, wslParents, true
 }
 
 var cimFlight singleflight[map[int]string]
@@ -202,7 +218,7 @@ var cimFlight singleflight[map[int]string]
 func scanKeepAliveViaCIM(ctx context.Context) map[int]string {
 	return cimFlight.Do("cim", func() map[int]string {
 		const psCmd = `@(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" -ErrorAction SilentlyContinue | Select-Object ProcessId,CommandLine) | ConvertTo-Json -Compress`
-		out, err := RunHidden(ctx, 5*time.Second, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psCmd)
+		out, err := RunHidden(ctx, 5*time.Second, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psCmd)
 		if err != nil {
 			return nil
 		}
@@ -321,14 +337,87 @@ func shouldScanKeepAlive(liveWSLPIDs map[int]bool, known map[int]string, inspect
 	return matched, needScan
 }
 
+func propagateKeepAliveChildren(liveWSLPIDs map[int]bool, parentByPID map[int]int, known map[int]string, inspected map[int]bool) {
+	if len(liveWSLPIDs) == 0 || len(parentByPID) == 0 || len(known) == 0 {
+		return
+	}
+	// Store/MSI WSL spawns System32\wsl.exe -> Program Files\WSL\wsl.exe; inherit
+	// the tracked keep-alive distro across parent/child links to avoid extra CIM scans.
+	for {
+		added := false
+		for pid := range liveWSLPIDs {
+			if pid <= 0 || known[pid] != "" {
+				continue
+			}
+			ppid := parentByPID[pid]
+			if ppid > 0 && known[ppid] != "" {
+				known[pid] = known[ppid]
+				inspected[pid] = true
+				added = true
+			}
+		}
+		if !added {
+			return
+		}
+	}
+}
+
+func splitDuplicateKeepAlivePIDs(pids []int, parentByPID map[int]int) (keep, duplicates []int) {
+	inSet := make(map[int]bool, len(pids))
+	var unique []int
+	for _, pid := range pids {
+		if pid <= 0 || inSet[pid] {
+			continue
+		}
+		inSet[pid] = true
+		unique = append(unique, pid)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	sort.Ints(unique)
+
+	rootOf := make(map[int]int, len(unique))
+	rootSeen := map[int]bool{}
+	var roots []int
+	for _, pid := range unique {
+		cur := pid
+		visited := map[int]bool{cur: true}
+		for {
+			ppid := parentByPID[cur]
+			if ppid <= 0 || !inSet[ppid] || visited[ppid] {
+				break
+			}
+			visited[ppid] = true
+			cur = ppid
+		}
+		rootOf[pid] = cur
+		if !rootSeen[cur] {
+			rootSeen[cur] = true
+			roots = append(roots, cur)
+		}
+	}
+	sort.Ints(roots)
+	primaryRoot := roots[0]
+	for _, pid := range unique {
+		if rootOf[pid] == primaryRoot {
+			keep = append(keep, pid)
+		} else {
+			duplicates = append(duplicates, pid)
+		}
+	}
+	return keep, duplicates
+}
+
 func getWindowsProcessMetrics(ctx context.Context, distro string, forceScan bool) winMetrics {
-	vmmemMB, liveWSLPIDs, ok := snapshotSystemProcesses()
+	vmmemMB, liveWSLPIDs, wslParents, ok := snapshotSystemProcesses()
 	if !ok {
 		return winMetrics{}
 	}
 
 	now := time.Now()
 	keepAliveMu.Lock()
+	propagateKeepAliveChildren(liveWSLPIDs, wslParents, knownKeepAlive, inspectedWSLPIDs)
 	matched, needScan := shouldScanKeepAlive(liveWSLPIDs, knownKeepAlive, inspectedWSLPIDs, distro, forceScan, lastKeepAliveScan, now)
 	keepAliveMu.Unlock()
 
@@ -341,6 +430,7 @@ func getWindowsProcessMetrics(ctx context.Context, distro string, forceScan bool
 			for pid := range liveWSLPIDs {
 				inspectedWSLPIDs[pid] = true
 			}
+			propagateKeepAliveChildren(liveWSLPIDs, wslParents, knownKeepAlive, inspectedWSLPIDs)
 		}
 		matched = matched[:0]
 		for pid, d := range knownKeepAlive {
@@ -351,8 +441,10 @@ func getWindowsProcessMetrics(ctx context.Context, distro string, forceScan bool
 		keepAliveMu.Unlock()
 	}
 
+	sort.Ints(matched)
 	return winMetrics{
 		VmmemMB:       vmmemMB,
 		KeepAlivePIDs: matched,
+		WSLParentPIDs: wslParents,
 	}
 }

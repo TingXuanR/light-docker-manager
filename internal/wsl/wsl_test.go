@@ -1,6 +1,7 @@
 package wsl
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -154,12 +155,87 @@ func TestDecodeUTF16BytesAndProcessSnapshot(t *testing.T) {
 		t.Fatalf("expected empty decode, got %q", got)
 	}
 
-	_, liveWSLs, ok := snapshotSystemProcesses()
+	_, liveWSLs, wslParents, ok := snapshotSystemProcesses()
 	if !ok {
 		t.Fatal("expected NtQuerySystemInformation SystemProcessInformation snapshot to succeed")
 	}
-	if liveWSLs == nil {
-		t.Fatal("expected non-nil liveWSLPIDs map")
+	if liveWSLs == nil || wslParents == nil {
+		t.Fatalf("expected non-nil liveWSLPIDs and wslParents maps: live=%v parents=%v", liveWSLs, wslParents)
+	}
+}
+
+func TestKeepAliveCreationFlagsAvoidDetachedProcess(t *testing.T) {
+	const (
+		createNoWindow        = uint32(0x08000000)
+		detachedProcess       = uint32(0x00000008)
+		createNewProcessGroup = uint32(0x00000200)
+	)
+	attempts := keepAliveCreationFlagAttempts()
+	if len(attempts) == 0 {
+		t.Fatal("expected at least one CreationFlags attempt")
+	}
+	for i, flags := range attempts {
+		if flags&createNoWindow == 0 {
+			t.Fatalf("attempt %d missing CREATE_NO_WINDOW: 0x%x", i, flags)
+		}
+		if flags&createNewProcessGroup == 0 {
+			t.Fatalf("attempt %d missing CREATE_NEW_PROCESS_GROUP: 0x%x", i, flags)
+		}
+		if flags&detachedProcess != 0 {
+			t.Fatalf("attempt %d must NOT combine DETACHED_PROCESS with CREATE_NO_WINDOW: 0x%x", i, flags)
+		}
+	}
+}
+
+func TestSplitDuplicateKeepAlivePIDs(t *testing.T) {
+	keep, dup := splitDuplicateKeepAlivePIDs(nil, nil)
+	if len(keep) != 0 || len(dup) != 0 {
+		t.Fatalf("expected empty slices on nil input, got keep=%v dup=%v", keep, dup)
+	}
+
+	keep, dup = splitDuplicateKeepAlivePIDs([]int{4001}, nil)
+	if !reflect.DeepEqual(keep, []int{4001}) || len(dup) != 0 {
+		t.Fatalf("single PID mismatch: keep=%v dup=%v", keep, dup)
+	}
+
+	// Single wrapper/child pair from Store/MSI WSL should be kept intact together.
+	keep, dup = splitDuplicateKeepAlivePIDs([]int{41040, 39800, 41040}, map[int]int{41040: 39800})
+	if !reflect.DeepEqual(keep, []int{39800, 41040}) || len(dup) != 0 {
+		t.Fatalf("wrapper/child pair should not be split: keep=%v dup=%v", keep, dup)
+	}
+
+	// Two separate keep-alive process trees should keep the primary tree and return the second tree as duplicates.
+	keep, dup = splitDuplicateKeepAlivePIDs(
+		[]int{50001, 50000, 41040, 39800},
+		map[int]int{41040: 39800, 50001: 50000},
+	)
+	if !reflect.DeepEqual(keep, []int{39800, 41040}) || !reflect.DeepEqual(dup, []int{50000, 50001}) {
+		t.Fatalf("two-tree dedupe mismatch: keep=%v dup=%v", keep, dup)
+	}
+
+	// Defensive cycle guard must terminate even on crafted cyclic parent maps.
+	keep, dup = splitDuplicateKeepAlivePIDs([]int{10, 20}, map[int]int{10: 20, 20: 10})
+	if len(keep)+len(dup) != 2 {
+		t.Fatalf("cycle guard failed to partition PIDs cleanly: keep=%v dup=%v", keep, dup)
+	}
+}
+
+func TestPropagateKeepAliveChildren(t *testing.T) {
+	live := map[int]bool{39800: true, 41040: true, 99999: true}
+	parents := map[int]int{41040: 39800}
+	known := map[int]string{39800: "Ubuntu-24.04"}
+	inspected := map[int]bool{39800: true, 99999: true}
+
+	propagateKeepAliveChildren(live, parents, known, inspected)
+	if known[41040] != "Ubuntu-24.04" || !inspected[41040] {
+		t.Fatalf("expected child 41040 to inherit distro and inspected state, got distro=%q inspected=%t", known[41040], inspected[41040])
+	}
+	if known[99999] != "" {
+		t.Fatalf("unrelated PID should not receive keep-alive distro, got %q", known[99999])
+	}
+	matched, need := shouldScanKeepAlive(live, known, inspected, "Ubuntu-24.04", false, time.Time{}, time.Now())
+	if need || len(matched) != 2 {
+		t.Fatalf("expected 2 matched PIDs with no extra CIM scan, matched=%v need=%t", matched, need)
 	}
 }
 
